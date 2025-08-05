@@ -206,8 +206,8 @@ async fn handle_cli_command(
                             if target.detailed {
                                 println!("\nMod details:");
                                 for (i, mod_info) in structure.mods.mods.iter().enumerate() {
-                                    let version = mod_info.version.as_deref().unwrap_or("unknown");
-                                    println!("  {}. {} ({})", i + 1, mod_info.name, version);
+                                    let version = mod_info.version().map(|v| v.as_string()).unwrap_or("unknown".to_string());
+                                    println!("  {}. {} ({})", i + 1, mod_info.display_name().unwrap_or("unknown"), version);
                                 }
                             }
                         }

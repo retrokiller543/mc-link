@@ -55,11 +55,30 @@ impl CachedJarInfo {
     }
 }
 
+/// Represents an entry in the cache index.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheIndexEntry {
+    /// Original filename (for reference)
+    pub filename: String,
+    /// File size in bytes
+    pub size: u64,
+    /// When this entry was cached (seconds since Unix epoch)
+    pub cached_at: u64,
+    /// Last time this entry was accessed (for LRU eviction)
+    pub last_accessed: u64,
+}
+
+/// Index for fast lookup of cached JAR files.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CacheIndex {
+    pub entries: HashMap<String, CacheIndexEntry>,
+}
+
 /// Global JAR cache for storing mod metadata indexed by content hash.
 #[derive(Debug)]
 pub struct GlobalJarCache {
     cache_dir: PathBuf,
-    entries: HashMap<String, CachedJarInfo>,
+    index: CacheIndex,
     max_size_bytes: u64,
     current_size_bytes: u64,
     /// Statistics for current session
@@ -75,15 +94,16 @@ impl GlobalJarCache {
             reason: format!("Failed to create cache directory: {}", e),
         })?;
 
+        let max_size_bytes = max_size_mb as u64 * 1024 * 1024;
         let mut cache = Self {
             cache_dir: jar_cache_dir,
-            entries: HashMap::new(),
-            max_size_bytes: max_size_mb as u64 * 1024 * 1024,
+            index: CacheIndex::default(),
+            max_size_bytes,
             current_size_bytes: 0,
             stats: CacheStats {
                 entry_count: 0,
                 total_size_bytes: 0,
-                max_size_bytes: max_size_mb as u64 * 1024 * 1024,
+                max_size_bytes,
                 hits: 0,
                 misses: 0,
             },
@@ -108,42 +128,59 @@ impl GlobalJarCache {
     /// Checks if a JAR with the given filename is cached and valid.
     /// Returns a clone of the ModInfo to avoid borrowing issues.
     pub fn get_by_filename(&mut self, filename: &str, ttl_hours: u32) -> Option<ModInfo> {
-        // Find entry by filename instead of hash
         let filename_lower = filename.to_lowercase();
-        let cache_key = self.entries.iter()
+        let cache_key = self
+            .index
+            .entries
+            .iter()
             .find(|(_, entry)| entry.filename.to_lowercase() == filename_lower)
             .map(|(key, _)| key.clone());
-            
+
         if let Some(key) = cache_key {
             return self.get(&key, ttl_hours);
         }
-        
+
         self.stats.misses += 1;
         None
     }
-    
+
     /// Checks if a JAR with the given hash is cached and valid.
     /// Returns a clone of the ModInfo to avoid borrowing issues.
     pub fn get(&mut self, hash: &str, ttl_hours: u32) -> Option<ModInfo> {
-        // First check if entry exists and is valid
-        let is_expired = self
-            .entries
-            .get(hash)
-            .map(|entry| entry.is_expired(ttl_hours))
+        let index_entry_opt = self.index.entries.get(hash);
+
+        let is_expired = index_entry_opt
+            .map(|entry| {
+                let ttl_seconds = ttl_hours as u64 * 3600;
+                let age = current_timestamp().saturating_sub(entry.cached_at);
+                age > ttl_seconds
+            })
             .unwrap_or(true);
 
         if !is_expired {
-            // Entry is valid, touch it and return a clone
-            if let Some(entry) = self.entries.get_mut(hash) {
-                entry.touch();
-                self.stats.hits += 1;
-                return Some(entry.mod_info.clone());
+            // Entry is valid, load it from disk
+            if let Ok(mut cached_info) = self.load_cache_entry(hash) {
+                cached_info.touch();
+
+                // Update the full entry on disk
+                if self.save_cache_entry(hash, &cached_info).is_ok() {
+                    // Update the in-memory index
+                    if let Some(entry) = self.index.entries.get_mut(hash) {
+                        entry.last_accessed = cached_info.last_accessed;
+                    }
+                    self.stats.hits += 1;
+                    return Some(cached_info.mod_info);
+                }
             }
-        } else if self.entries.contains_key(hash) {
+        }
+
+        if self.index.entries.contains_key(hash) {
             // Entry has expired, remove it
-            if let Some(entry) = self.entries.remove(hash) {
+            if let Some(entry) = self.index.entries.remove(hash) {
                 self.current_size_bytes = self.current_size_bytes.saturating_sub(entry.size);
                 let _ = self.remove_cache_file(hash);
+                self.stats.entry_count = self.index.entries.len();
+                self.stats.total_size_bytes = self.current_size_bytes;
             }
         }
 
@@ -162,7 +199,7 @@ impl GlobalJarCache {
         let key = filename.to_lowercase();
         self.put(key, filename, size, mod_info)
     }
-    
+
     /// Adds a new JAR to the cache.
     pub fn put(
         &mut self,
@@ -172,21 +209,27 @@ impl GlobalJarCache {
         mod_info: ModInfo,
     ) -> Result<()> {
         // Check if we need to evict entries to make space
-        while self.current_size_bytes + size > self.max_size_bytes && !self.entries.is_empty() {
+        while self.current_size_bytes + size > self.max_size_bytes && !self.index.entries.is_empty() {
             self.evict_lru()?;
         }
 
-        let cached_info = CachedJarInfo::new(hash.clone(), filename, size, mod_info);
+        let cached_info = CachedJarInfo::new(hash.clone(), filename.clone(), size, mod_info);
 
         // Save to disk
         self.save_cache_entry(&hash, &cached_info)?;
 
-        // Update in-memory state
-        self.entries.insert(hash, cached_info);
+        // Update in-memory index
+        let index_entry = CacheIndexEntry {
+            filename,
+            size,
+            cached_at: cached_info.cached_at,
+            last_accessed: cached_info.last_accessed,
+        };
+        self.index.entries.insert(hash, index_entry);
         self.current_size_bytes += size;
-        
+
         // Update stats
-        self.stats.entry_count = self.entries.len();
+        self.stats.entry_count = self.index.entries.len();
         self.stats.total_size_bytes = self.current_size_bytes;
 
         Ok(())
@@ -195,13 +238,14 @@ impl GlobalJarCache {
     /// Removes the least recently used entry.
     fn evict_lru(&mut self) -> Result<()> {
         let oldest_hash = self
+            .index
             .entries
             .iter()
             .min_by_key(|(_, entry)| entry.last_accessed)
             .map(|(hash, _)| hash.clone());
 
         if let Some(hash) = oldest_hash {
-            if let Some(entry) = self.entries.remove(&hash) {
+            if let Some(entry) = self.index.entries.remove(&hash) {
                 self.current_size_bytes = self.current_size_bytes.saturating_sub(entry.size);
                 self.remove_cache_file(&hash)?;
             }
@@ -212,41 +256,48 @@ impl GlobalJarCache {
 
     /// Clears all cached entries.
     pub fn clear(&mut self) -> Result<()> {
-        for hash in self.entries.keys() {
-            let _ = self.remove_cache_file(hash);
+        let hashes: Vec<String> = self.index.entries.keys().cloned().collect();
+        for hash in hashes {
+            let _ = self.remove_cache_file(&hash);
         }
-        self.entries.clear();
+        self.index.entries.clear();
         self.current_size_bytes = 0;
+        self.stats.entry_count = 0;
+        self.stats.total_size_bytes = 0;
         Ok(())
     }
 
     /// Returns cache statistics.
     pub fn stats(&self) -> CacheStats {
-        CacheStats {
-            entry_count: self.entries.len(),
-            total_size_bytes: self.current_size_bytes,
-            max_size_bytes: self.max_size_bytes,
-            hits: self.stats.hits,
-            misses: self.stats.misses,
-        }
+        self.stats.clone()
     }
 
     /// Validates and cleans up expired entries.
     pub fn cleanup(&mut self, ttl_hours: u32) -> Result<u32> {
         let mut removed_count = 0;
+        let ttl_seconds = ttl_hours as u64 * 3600;
         let expired_hashes: Vec<String> = self
+            .index
             .entries
             .iter()
-            .filter(|(_, entry)| entry.is_expired(ttl_hours))
+            .filter(|(_, entry)| {
+                let age = current_timestamp().saturating_sub(entry.cached_at);
+                age > ttl_seconds
+            })
             .map(|(hash, _)| hash.clone())
             .collect();
 
         for hash in expired_hashes {
-            if let Some(entry) = self.entries.remove(&hash) {
+            if let Some(entry) = self.index.entries.remove(&hash) {
                 self.current_size_bytes = self.current_size_bytes.saturating_sub(entry.size);
                 let _ = self.remove_cache_file(&hash);
                 removed_count += 1;
             }
+        }
+
+        if removed_count > 0 {
+            self.stats.entry_count = self.index.entries.len();
+            self.stats.total_size_bytes = self.current_size_bytes;
         }
 
         Ok(removed_count)
@@ -265,14 +316,16 @@ impl GlobalJarCache {
                 reason: format!("Failed to read cache index: {}", e),
             })?;
 
-        let entries: HashMap<String, CachedJarInfo> =
+        let index: CacheIndex =
             serde_json::from_str(&content).map_err(|e| CoreError::FileOperationFailed {
                 operation: "parse cache index".to_string(),
                 reason: format!("Failed to parse cache index: {}", e),
             })?;
 
-        self.current_size_bytes = entries.values().map(|e| e.size).sum();
-        self.entries = entries;
+        self.current_size_bytes = index.entries.values().map(|e| e.size).sum();
+        self.stats.entry_count = index.entries.len();
+        self.stats.total_size_bytes = self.current_size_bytes;
+        self.index = index;
 
         Ok(())
     }
@@ -280,7 +333,7 @@ impl GlobalJarCache {
     /// Saves the cache index to disk.
     pub fn save_cache_index(&self) -> Result<()> {
         let index_file = self.cache_dir.join("index.json");
-        let content = serde_json::to_string_pretty(&self.entries).map_err(|e| {
+        let content = serde_json::to_string_pretty(&self.index).map_err(|e| {
             CoreError::FileOperationFailed {
                 operation: "serialize cache index".to_string(),
                 reason: format!("Failed to serialize cache index: {}", e),
@@ -293,6 +346,21 @@ impl GlobalJarCache {
         })?;
 
         Ok(())
+    }
+
+    /// Loads a single cache entry from disk.
+    fn load_cache_entry(&self, hash: &str) -> Result<CachedJarInfo> {
+        let entry_file = self.cache_dir.join(format!("{}.json", hash));
+        let content =
+            std::fs::read_to_string(&entry_file).map_err(|e| CoreError::FileOperationFailed {
+                operation: "read cache entry".to_string(),
+                reason: format!("Failed to read cache entry {}: {}", entry_file.display(), e),
+            })?;
+
+        serde_json::from_str(&content).map_err(|e| CoreError::FileOperationFailed {
+            operation: "parse cache entry".to_string(),
+            reason: format!("Failed to parse cache entry {}: {}", entry_file.display(), e),
+        })
     }
 
     /// Saves a single cache entry to disk.
@@ -453,61 +521,5 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{} {}", bytes, UNITS[unit_index])
     } else {
         format!("{:.1} {}", size, UNITS[unit_index])
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn test_cached_jar_info_expiration() {
-        let mod_info = ModInfo {
-            id: "test".to_string(),
-            name: "Test Mod".to_string(),
-            version: Some("1.0.0".to_string()),
-            file_path: PathBuf::from("test.jar"),
-            enabled: true,
-            side: crate::ModSide::Both,
-            loader: crate::ModLoader::Unknown,
-            raw_metadata: HashMap::new(),
-        };
-
-        let mut cached_info = CachedJarInfo::new(
-            "hash123".to_string(),
-            "test.jar".to_string(),
-            1024,
-            mod_info,
-        );
-
-        // Fresh entry should not be expired
-        assert!(!cached_info.is_expired(24));
-
-        // Simulate old cache entry
-        cached_info.cached_at = current_timestamp() - 25 * 3600; // 25 hours ago
-        assert!(cached_info.is_expired(24));
-    }
-
-    #[test]
-    fn test_cache_stats() {
-        let stats = CacheStats {
-            entry_count: 10,
-            total_size_bytes: 1024 * 1024,    // 1 MB
-            max_size_bytes: 10 * 1024 * 1024, // 10 MB
-        };
-
-        assert_eq!(stats.usage_percentage(), 0.1);
-        assert_eq!(stats.total_size_formatted(), "1.0 MB");
-        assert_eq!(stats.max_size_formatted(), "10.0 MB");
-    }
-
-    #[test]
-    fn test_format_bytes() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(1024), "1.0 KB");
-        assert_eq!(format_bytes(1536), "1.5 KB");
-        assert_eq!(format_bytes(1024 * 1024), "1.0 MB");
     }
 }

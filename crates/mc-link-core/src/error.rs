@@ -24,11 +24,17 @@ pub enum CoreError {
     #[error("Network error: {message}")]
     NetworkError { message: String },
 
+    #[error("JAR file error in {file}: {reason}")]
+    JarError { file: String, reason: String },
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+
+    #[error("TOML parsing error: {0}")]
+    TomlParsing(#[from] toml::de::Error),
 
     #[error(transparent)]
     Logging(#[from] tosic_utils::logging::LoggingError),

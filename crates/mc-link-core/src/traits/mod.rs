@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
 
+pub mod extract_jar;
+
+pub use extract_jar::ExtractJar;
+
 pub trait PathExt {
     fn to_slash_lossy(&self) -> String;
 }

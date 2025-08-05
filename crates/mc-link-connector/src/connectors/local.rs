@@ -4,6 +4,7 @@ use mc_link_core::{
     ensure_connected,
 };
 use std::collections::HashMap;
+use tracing::warn;
 use std::future::Future;
 use std::path::PathBuf;
 use tokio::fs;
@@ -110,22 +111,24 @@ impl LocalConnector {
             let path = entry.path();
             if let Some(extension) = path.extension() {
                 if extension == "jar" {
-                    let name = path
+                    let _name = path
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("unknown")
                         .to_string();
 
-                    mods.push(ModInfo {
-                        id: name.clone(),
-                        name,
-                        version: None,
-                        file_path: path,
-                        enabled: true,
-                        side: mc_link_core::ModSide::Unknown,
-                        loader: mc_link_core::ModLoader::Unknown,
-                        raw_metadata: std::collections::HashMap::new(),
-                    });
+                    // Try to extract mod info from the JAR file
+                    match ModInfo::from_jar(&path) {
+                        Ok(mod_info) => mods.push(mod_info),
+                        Err(e) => {
+                            warn!(
+                                path = %path.display(),
+                                error = %e,
+                                "Failed to extract mod info from JAR file"
+                            );
+                            // Skip files we can't parse rather than creating invalid entries
+                        }
+                    }
                 }
             }
         }

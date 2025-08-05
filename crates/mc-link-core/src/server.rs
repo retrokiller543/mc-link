@@ -62,7 +62,7 @@ pub struct ServerInfo {
     /// Server properties from server.properties file
     pub properties: HashMap<String, String>,
     /// List of installed mods
-    pub mods: Vec<ModInfo>,
+    pub mods: Vec<crate::ModInfo>,
     /// Current server status
     pub status: ServerStatus,
     /// Timestamp of last successful connection (Unix timestamp)
@@ -95,26 +95,6 @@ pub enum ModLoader {
     Unknown,
 }
 
-/// Information about a single mod installed on the server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModInfo {
-    /// Unique mod identifier (used for comparison)
-    pub id: String,
-    /// Display name of the mod
-    pub name: String,
-    /// Version string of the mod, if available
-    pub version: Option<String>,
-    /// Path to the mod file
-    pub file_path: PathBuf,
-    /// Whether the mod is currently enabled
-    pub enabled: bool,
-    /// Which side(s) the mod runs on
-    pub side: ModSide,
-    /// Mod loader type
-    pub loader: ModLoader,
-    /// Raw metadata for advanced processing
-    pub raw_metadata: std::collections::HashMap<String, serde_json::Value>,
-}
 
 /// Callback function for tracking file transfer progress.
 ///

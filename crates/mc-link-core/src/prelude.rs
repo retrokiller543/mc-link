@@ -6,4 +6,5 @@
 pub use crate::cache::{CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
 pub use crate::error::{CoreError, Result};
 pub use crate::progress::{ProgressAware, ProgressReporter, ProgressStage, ProgressUpdate};
-pub use crate::server::{ModInfo, ProgressCallback, ServerConnector, ServerInfo, ServerStatus};
+pub use crate::server::{ProgressCallback, ServerConnector, ServerInfo, ServerStatus};
+pub use crate::metadata::*;

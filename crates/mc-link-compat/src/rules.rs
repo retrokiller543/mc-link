@@ -106,12 +106,12 @@ pub fn check_compatibility(
         .iter()
         .map(|m| {
             debug!(
-                mod_id = %m.id,
-                mod_name = %m.name,
-                file_path = %m.file_path.display(),
+                mod_id = ?m.mod_id(),
+                mod_name = ?m.display_name(),
+                file_path = ?m.file_path().map(|p| p.display()),
                 "Client mod mapping"
             );
-            (m.id.clone(), m)
+            (m.mod_id().unwrap_or("unknown").to_string(), m)
         })
         .collect();
 
@@ -119,12 +119,12 @@ pub fn check_compatibility(
         .iter()
         .map(|m| {
             debug!(
-                mod_id = %m.id,
-                mod_name = %m.name,
-                file_path = %m.file_path.display(),
+                mod_id = ?m.mod_id(),
+                mod_name = ?m.display_name(),
+                file_path = ?m.file_path().map(|p| p.display()),
                 "Server mod mapping"
             );
-            (m.id.clone(), m)
+            (m.mod_id().unwrap_or("unknown").to_string(), m)
         })
         .collect();
 
@@ -136,11 +136,11 @@ pub fn check_compatibility(
 
     // Check each client mod
     for client_mod in client_mods {
-        let mod_id = &client_mod.id;
+        let mod_id = client_mod.mod_id().unwrap_or("unknown");
 
         // Skip if in ignore list
         if config.ignore_list.contains(mod_id) {
-            result.ignored_mods.push(mod_id.clone());
+            result.ignored_mods.push(mod_id.to_string());
             continue;
         }
 
@@ -148,11 +148,11 @@ pub fn check_compatibility(
         if let Some(rule) = config.custom_rules.iter().find(|r| r.mod_id == *mod_id) {
             match rule.rule_type {
                 RuleType::AlwaysIgnore => {
-                    result.ignored_mods.push(mod_id.clone());
+                    result.ignored_mods.push(mod_id.to_string());
                     continue;
                 }
                 RuleType::ClientOnly => {
-                    result.ignored_mods.push(mod_id.clone());
+                    result.ignored_mods.push(mod_id.to_string());
                     continue;
                 }
                 RuleType::ServerOnly => {
@@ -167,9 +167,9 @@ pub fn check_compatibility(
         }
 
         // Auto-ignore based on mod side information
-        match client_mod.side {
+        match client_mod.side() {
             ModSide::Client if config.auto_ignore_client_only => {
-                result.ignored_mods.push(mod_id.clone());
+                result.ignored_mods.push(mod_id.to_string());
                 continue;
             }
             ModSide::Server => {
@@ -183,15 +183,15 @@ pub fn check_compatibility(
         // Check if mod exists on server
         if let Some(server_mod) = server_map.get(mod_id) {
             // Check version compatibility
-            if client_mod.version != server_mod.version {
+            if client_mod.version() != server_mod.version() {
                 if let (Some(client_ver), Some(server_ver)) =
-                    (&client_mod.version, &server_mod.version)
+                    (client_mod.version(), server_mod.version())
                 {
                     result.version_mismatches.push(VersionMismatch {
-                        mod_id: mod_id.clone(),
-                        mod_name: client_mod.name.clone(),
-                        client_version: client_ver.clone(),
-                        server_version: server_ver.clone(),
+                        mod_id: mod_id.to_string(),
+                        mod_name: client_mod.display_name().unwrap_or("unknown").to_string(),
+                        client_version: client_ver.as_string(),
+                        server_version: server_ver.as_string(),
                     });
                     result.is_compatible = false;
                 }
@@ -204,7 +204,7 @@ pub fn check_compatibility(
 
     // Check each server mod for client-missing mods
     for server_mod in server_mods {
-        let mod_id = &server_mod.id;
+        let mod_id = server_mod.mod_id().unwrap_or("unknown");
 
         // Skip if in ignore list or already processed
         if config.ignore_list.contains(mod_id) || client_map.contains_key(mod_id) {
@@ -227,7 +227,7 @@ pub fn check_compatibility(
         }
 
         // Auto-ignore based on mod side information
-        match server_mod.side {
+        match server_mod.side() {
             ModSide::Server if config.auto_ignore_server_only => continue,
             ModSide::Client => {
                 result.missing_on_client.push(server_mod.clone());

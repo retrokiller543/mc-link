@@ -117,7 +117,7 @@ where
             if let Some(ref mut jar_cache) = self.jar_cache {
                 if let Some(mut cached_mod_info) = jar_cache.get_by_filename(&filename, config.cache_ttl_hours) {
                     // Update the file path to the current remote path
-                    cached_mod_info.file_path = jar_file.clone();
+                    cached_mod_info.set_file_path(jar_file.clone());
                     cached_mods.push(cached_mod_info);
                     debug!(filename = %filename, "Using cached mod info");
                     continue;
@@ -261,9 +261,9 @@ where
         for (i, mod_info) in mod_infos.iter().enumerate() {
             trace!(
                 index = i,
-                mod_id = %mod_info.id,
-                mod_name = %mod_info.name,
-                file_path = %mod_info.file_path.display(),
+                mod_id = ?mod_info.mod_id(),
+                mod_name = ?mod_info.display_name(),
+                file_path = ?mod_info.file_path().map(|p| p.display()),
                 "Analyzed mod"
             );
         }
@@ -285,7 +285,7 @@ where
                 if let Some(cached_mod_info) = jar_cache.get_by_filename(&filename, config.cache_ttl_hours) {
                     // Update the file path to the current remote path
                     let mut mod_info = cached_mod_info;
-                    mod_info.file_path = remote_path.clone();
+                    mod_info.set_file_path(remote_path.clone());
                     debug!(filename = %filename, "Cache hit during analysis (should be rare)");
                     return mod_info;
                 }
@@ -302,19 +302,10 @@ where
 
         let mod_info = match jar_info {
             Ok(mut compat_mod_info) => {
-                compat_mod_info.file_path = remote_path.clone();
+                compat_mod_info.set_file_path(remote_path.clone());
                 compat_mod_info
             }
-            Err(_) => ModInfo {
-                id: mod_name.clone(),
-                name: mod_name,
-                version: None,
-                file_path: remote_path.clone(),
-                enabled: true,
-                side: mc_link_core::ModSide::Unknown,
-                loader: mc_link_core::ModLoader::Unknown,
-                raw_metadata: std::collections::HashMap::new(),
-            },
+            Err(_) => ModInfo::create_fallback(mod_name, remote_path.clone()),
         };
 
         // Store in cache if enabled
@@ -381,28 +372,24 @@ where
                     match extract_jar_info(&local_jar_path) {
                         Ok(mut compat_mod_info) => {
                             // Update file path to remote path (jar extraction uses local temp path)
-                            compat_mod_info.file_path = jar_file.clone();
+                            compat_mod_info.set_file_path(jar_file.clone());
                             structure.mods.mods.push(compat_mod_info);
                         }
                         Err(_) => {
                             // Fallback to filename-based info if JAR analysis fails
-                            let mod_name = jar_file
-                                .file_stem()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or("unknown")
-                                .to_string();
-
-                            let mod_info = ModInfo {
-                                id: mod_name.clone(),
-                                name: mod_name,
-                                version: None,
-                                file_path: jar_file.clone(),
-                                enabled: true,
-                                side: mc_link_core::ModSide::Unknown,
-                                loader: mc_link_core::ModLoader::Unknown,
-                                raw_metadata: std::collections::HashMap::new(),
-                            };
-                            structure.mods.mods.push(mod_info);
+                            // Try to extract mod info from the JAR file
+                            match ModInfo::from_jar(&jar_file) {
+                                Ok(mod_info) => {
+                                    structure.mods.mods.push(mod_info);
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        jar_file = %jar_file.display(),
+                                        error = %e,
+                                        "Failed to extract mod info from JAR file, skipping"
+                                    );
+                                }
+                            }
                         }
                     }
 
@@ -417,16 +404,7 @@ where
                         .unwrap_or("unknown")
                         .to_string();
 
-                    let mod_info = ModInfo {
-                        id: mod_name.clone(),
-                        name: mod_name,
-                        version: None,
-                        file_path: jar_file.clone(),
-                        enabled: true,
-                        side: mc_link_core::ModSide::Unknown,
-                        loader: mc_link_core::ModLoader::Unknown,
-                        raw_metadata: std::collections::HashMap::new(),
-                    };
+                    let mod_info = ModInfo::create_fallback(mod_name, jar_file.clone());
                     structure.mods.mods.push(mod_info);
                 }
             }

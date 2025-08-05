@@ -8,12 +8,16 @@
 pub mod cache;
 pub mod error;
 pub mod logging;
+pub mod metadata;
 pub mod prelude;
 pub mod progress;
 pub mod server;
 pub mod traits;
+pub mod version;
 
 pub use cache::{CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
 pub use error::*;
+pub use metadata::ModInfo;
 pub use progress::*;
 pub use server::*;
+pub use version::Version;

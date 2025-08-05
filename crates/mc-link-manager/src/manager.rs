@@ -238,12 +238,12 @@ where
         for (i, mod_info) in structure.mods.mods.iter().enumerate() {
             info!(
                 index = i,
-                mod_id = %mod_info.id,
-                mod_name = %mod_info.name,
-                version = ?mod_info.version,
-                file_path = %mod_info.file_path.display(),
-                side = ?mod_info.side,
-                loader = ?mod_info.loader,
+                mod_id = ?mod_info.mod_id(),
+                mod_name = ?mod_info.display_name(),
+                version = ?mod_info.version(),
+                file_path = ?mod_info.file_path().map(|p| p.display()),
+                side = ?mod_info.side(),
+                loader = ?mod_info.loader(),
                 "Scanned mod"
             );
         }
@@ -268,7 +268,7 @@ where
                 .mods
                 .iter()
                 .filter_map(|mod_info| {
-                    mod_info.file_path.file_name()
+                    mod_info.file_path().and_then(|p| p.file_name())
                         .and_then(|name| name.to_str())
                         .map(|s| s.to_lowercase())
                 })
@@ -381,16 +381,16 @@ where
         // Log missing mods details
         for mod_info in &compat_result.missing_on_server {
             info!(
-                mod_name = %mod_info.name,
-                version = ?mod_info.version,
+                mod_name = ?mod_info.display_name(),
+                version = ?mod_info.version(),
                 "Missing on server (will add)"
             );
         }
 
         for mod_info in &compat_result.missing_on_client {
             info!(
-                mod_name = %mod_info.name,
-                version = ?mod_info.version,
+                mod_name = ?mod_info.display_name(),
+                version = ?mod_info.version(),
                 "Missing on client (will remove from server)"
             );
         }
@@ -410,7 +410,7 @@ where
         // Handle missing mods on source (self) - these should be removed from target
         for extra_mod in &compat_result.missing_on_client {
             plan.add_action(SyncAction::RemoveMod {
-                mod_id: extra_mod.name.clone(), // Use the mod name as ID
+                mod_id: extra_mod.display_name().unwrap_or("unknown").to_string(), // Use the mod name as ID
                 mod_info: extra_mod.clone(),
                 target: SyncTarget::Server,
             });
@@ -423,20 +423,20 @@ where
                 .mods
                 .mods
                 .iter()
-                .find(|m| m.name == version_mismatch.mod_name)
+                .find(|m| m.display_name().unwrap_or("unknown") == version_mismatch.mod_name)
             {
                 if let Some(target_mod) = other_structure
                     .mods
                     .mods
                     .iter()
-                    .find(|m| m.name == version_mismatch.mod_name)
+                    .find(|m| m.display_name().unwrap_or("unknown") == version_mismatch.mod_name)
                 {
                     plan.add_action(SyncAction::UpdateMod {
                         mod_id: version_mismatch.mod_id.clone(),
                         from_version: version_mismatch.server_version.clone(),
                         to_version: version_mismatch.client_version.clone(),
-                        current_path: target_mod.file_path.clone(),
-                        new_path: source_mod.file_path.clone(),
+                        current_path: target_mod.file_path().unwrap_or(&std::path::PathBuf::new()).to_path_buf(),
+                        new_path: source_mod.file_path().unwrap_or(&std::path::PathBuf::new()).to_path_buf(),
                     });
                 }
             }
@@ -476,17 +476,17 @@ where
                 } => {
                     // Upload the mod file
                     let remote_path = PathBuf::from("mods")
-                        .join(mod_info.file_path.file_name().unwrap_or_default());
+                        .join(mod_info.file_path().and_then(|p| p.file_name()).unwrap_or_default());
 
                     self.connector
                         .upload_file(
-                            &mod_info.file_path,
+                            &mod_info.file_path().unwrap_or(&std::path::PathBuf::new()).to_path_buf(),
                             &remote_path,
                             None, // Progress callbacks not supported for individual file operations yet
                         )
                         .await
                         .map_err(|e| ManagerError::UpdateFailed {
-                            action: format!("Add mod {}", mod_info.name),
+                            action: format!("Add mod {}", mod_info.display_name().unwrap_or("unknown")),
                             reason: e.to_string(),
                         })?;
                 }
@@ -498,13 +498,13 @@ where
                 } => {
                     // Delete the mod file
                     let remote_path = PathBuf::from("mods")
-                        .join(mod_info.file_path.file_name().unwrap_or_default());
+                        .join(mod_info.file_path().and_then(|p| p.file_name()).unwrap_or_default());
 
                     self.connector
                         .delete_file(&remote_path)
                         .await
                         .map_err(|e| ManagerError::UpdateFailed {
-                            action: format!("Remove mod {}", mod_info.name),
+                            action: format!("Remove mod {}", mod_info.display_name().unwrap_or("unknown")),
                             reason: e.to_string(),
                         })?;
                 }
