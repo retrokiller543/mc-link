@@ -1,10 +1,15 @@
 use std::path::{Path, PathBuf};
 
+pub mod connection_state;
 pub mod extract_jar;
+pub mod minecraft_addon;
+pub mod mod_source;
 pub mod server;
 
+pub use connection_state::{ConnectionState, Connected, Disconnected};
 pub use extract_jar::ExtractJar;
-pub use server::ServerConnector;
+pub use minecraft_addon::{MinecraftAddon, Mods};
+pub use mod_source::{ModSource, ConnectedModSource, FileBasedModSource, SourceInfo};
 
 pub trait PathExt {
     fn to_slash_lossy(&self) -> String;
