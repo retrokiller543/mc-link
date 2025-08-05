@@ -1,9 +1,5 @@
-use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::future::Future;
-use std::path::{Path, PathBuf};
-
 /// Ensures a connector is connected before performing operations.
 ///
 /// # Examples
@@ -99,49 +95,3 @@ pub enum ModLoader {
 ///
 /// Called periodically during file operations with (bytes_transferred, total_bytes).
 pub type ProgressCallback = Box<dyn Fn(u64, u64) + Send + Sync>;
-
-/// Core trait for managing connections to Minecraft servers.
-///
-/// This trait defines the interface for connecting to and managing Minecraft servers
-/// across different platforms and connection methods (local filesystem, FTP, SSH, etc.).
-pub trait ServerConnector: Send + Sync {
-    /// Connect to the server with the given connection details
-    fn connect(&mut self) -> impl Future<Output = Result<()>> + Send;
-
-    /// Disconnect from the server
-    fn disconnect(&mut self) -> impl Future<Output = Result<()>> + Send;
-
-    /// Check if currently connected to the server
-    fn is_connected(&self) -> impl Future<Output = bool> + Send;
-
-    /// Get server information (version, properties, mods, etc.)
-    fn get_server_info(&self) -> impl Future<Output = Result<ServerInfo>> + Send;
-
-    /// Upload a file to the server
-    fn upload_file(
-        &self,
-        local_path: &Path,
-        remote_path: &Path,
-        progress: Option<ProgressCallback>,
-    ) -> impl Future<Output = Result<()>> + Send;
-
-    /// Download a file from the server
-    fn download_file(
-        &self,
-        remote_path: &Path,
-        local_path: &Path,
-        progress: Option<ProgressCallback>,
-    ) -> impl Future<Output = Result<()>> + Send;
-
-    /// List files in a remote directory
-    fn list_files(&self, remote_path: &Path) -> impl Future<Output = Result<Vec<PathBuf>>> + Send;
-
-    /// Delete a file on the server
-    fn delete_file(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send;
-
-    /// Create a directory on the server
-    fn create_directory(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send;
-
-    /// Execute a server command (if supported)
-    fn execute_command(&self, command: &str) -> impl Future<Output = Result<String>> + Send;
-}

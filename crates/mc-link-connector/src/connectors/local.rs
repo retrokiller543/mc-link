@@ -1,7 +1,7 @@
 use mc_link_config::LocalConnection;
 use mc_link_core::{
-    CoreError, ModInfo, ProgressCallback, Result, ServerConnector, ServerInfo, ServerStatus,
-    ensure_connected,
+    ensure_connected, CoreError, ModInfo, ProgressCallback, Result, ServerInfo,
+    ServerStatus,
 };
 use std::collections::HashMap;
 use std::future::Future;
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::warn;
+use mc_link_core::prelude::ServerConnector;
 
 /// Connector for managing Minecraft servers on the local filesystem.
 ///

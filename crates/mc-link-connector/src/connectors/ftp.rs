@@ -1,7 +1,7 @@
 use mc_link_config::FtpConnection;
 use mc_link_core::traits::PathExt;
 use mc_link_core::{
-    CoreError, ProgressCallback, Result, ServerConnector, ServerInfo, ServerStatus,
+    CoreError, ProgressCallback, Result, ServerInfo, ServerStatus,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use suppaftp::list::File;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use tracing::debug;
+use mc_link_core::prelude::ServerConnector;
 
 /// FTP connector for managing Minecraft servers over FTP protocol.
 ///

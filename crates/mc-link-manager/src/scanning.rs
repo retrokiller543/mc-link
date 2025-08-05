@@ -2,16 +2,17 @@ use crate::{ManagerError, MinecraftStructure, Result};
 use futures::future::join_all;
 use mc_link_compat::extract_jar_info;
 use mc_link_config::CONFIG_MANAGER;
-use mc_link_core::{ModInfo, ProgressStage, ProgressUpdate, ServerConnector};
+use mc_link_core::{ModInfo, ProgressStage, ProgressUpdate};
 use std::path::Path;
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
         atomic::{AtomicU64, Ordering},
+        Arc,
     },
 };
 use tracing::{debug, info, trace, warn};
+use mc_link_core::traits::server::ServerConnector;
 
 /// Scanning functionality for discovering and analyzing mods
 impl<'a, C> super::MinecraftManager<'a, C>

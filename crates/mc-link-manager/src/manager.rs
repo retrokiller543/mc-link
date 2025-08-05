@@ -1,13 +1,14 @@
 use crate::{ManagerError, MinecraftStructure, Result, SyncAction, SyncPlan, SyncTarget};
-use mc_link_compat::{CompatConfig, check_compatibility};
-use mc_link_config::{CONFIG_MANAGER, ConnectionType, ServerConfig};
+use mc_link_compat::{check_compatibility, CompatConfig};
+use mc_link_config::{ConnectionType, ServerConfig, CONFIG_MANAGER};
 use mc_link_connector::{Connector, FtpConnector, LocalConnector};
 use mc_link_core::{
     GlobalJarCache, ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate,
-    ServerConnector, ServerStructureCache,
+    ServerStructureCache,
 };
 use std::{collections::HashMap, path::PathBuf};
 use tracing::{debug, info};
+use mc_link_core::traits::server::ServerConnector;
 
 /// High-level manager for Minecraft server instances.
 ///
