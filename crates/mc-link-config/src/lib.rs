@@ -39,7 +39,7 @@ pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
 pub static CONFIG_MANAGER: LazyLock<ConfigManager> = LazyLock::new(|| match ConfigManager::new() {
     Ok(manager) => manager,
     Err(e) => {
-        eprintln!("Failed to initialize configuration manager: {}", e);
+        eprintln!("Failed to initialize configuration manager: {e}");
         exit(1);
     }
 });
@@ -69,7 +69,7 @@ impl ConfigManager {
         std::fs::create_dir_all(&config_dir).map_err(|e| {
             ConfigError::io_error(
                 "create config directory",
-                format!("Failed to create config directory: {}", e),
+                format!("Failed to create config directory: {e}"),
                 Some(e),
             )
         })?;

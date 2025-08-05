@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
-use std::io::Read;
 use crate::traits::ExtractJar;
 use crate::version::Version;
+use std::collections::BTreeMap;
+use std::io::Read;
 
 /// Represents a JAR files MANIFEST.MF file.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -74,10 +74,20 @@ impl ExtractJar for Manifest {
             for line in contents.lines() {
                 if let Some((key, value)) = line.split_once(':') {
                     match key.trim() {
-                        "Implementation-Title" => manifest.implementation_title = Some(value.trim().to_string()),
-                        "Implementation-Version" => manifest.implementation_version = Some(Version::parse(value.trim())),
-                        "Implementation-Vendor" => manifest.implementation_vendor = Some(value.trim().to_string()),
-                        key => { manifest.other.insert(key.to_string(), value.trim().to_string()); },
+                        "Implementation-Title" => {
+                            manifest.implementation_title = Some(value.trim().to_string())
+                        }
+                        "Implementation-Version" => {
+                            manifest.implementation_version = Some(Version::parse(value.trim()))
+                        }
+                        "Implementation-Vendor" => {
+                            manifest.implementation_vendor = Some(value.trim().to_string())
+                        }
+                        key => {
+                            manifest
+                                .other
+                                .insert(key.to_string(), value.trim().to_string());
+                        }
                     }
                 }
             }
@@ -85,7 +95,7 @@ impl ExtractJar for Manifest {
             return Err(crate::CoreError::JarError {
                 file: Self::FILE_PATH.to_string(),
                 reason: "File not found in JAR".to_string(),
-            })
+            });
         }
 
         Ok(manifest)

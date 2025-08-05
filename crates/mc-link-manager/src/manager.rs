@@ -122,12 +122,15 @@ where
             self.jar_cache = Some(GlobalJarCache::new(cache_dir, config.cache_max_size_mb)?);
 
             // Set up server-specific structure cache if we have server config and don't already have one
-            if let Some(server_config) = self.server_config {
-                if self.structure_cache.is_none() {
-                    let structure_cache = ServerStructureCache::load(server_config.id.clone(), &CONFIG_MANAGER.cache_dir())
-                        .unwrap_or_else(|_| ServerStructureCache::new(server_config.id.clone()));
-                    self.structure_cache = Some(structure_cache);
-                }
+            if let Some(server_config) = self.server_config
+                && self.structure_cache.is_none()
+            {
+                let structure_cache = ServerStructureCache::load(
+                    server_config.id.clone(),
+                    &CONFIG_MANAGER.cache_dir(),
+                )
+                .unwrap_or_else(|_| ServerStructureCache::new(server_config.id.clone()));
+                self.structure_cache = Some(structure_cache);
             }
         }
 
@@ -184,7 +187,6 @@ where
         } else {
             false
         };
-        
 
         if use_cache {
             info!("Using cached server structure");
@@ -194,30 +196,48 @@ where
                 100,
                 "Using cached structure".to_string(),
             ));
-            
+
             // Load structure from cache - for now create a basic structure
             // In the future, we could store the full MinecraftStructure in cache
             let mut structure = MinecraftStructure::new(PathBuf::from("."));
-            
+
             // Mark directories as existing based on cache
             if let Some(ref cache) = self.structure_cache {
-                structure.mods.exists = cache.directory_structure.get("mods").copied().unwrap_or(false);
-                structure.config.exists = cache.directory_structure.get("config").copied().unwrap_or(false);
-                structure.resourcepacks.exists = cache.directory_structure.get("resourcepacks").copied().unwrap_or(false);
-                structure.shaderpacks.exists = cache.directory_structure.get("shaderpacks").copied().unwrap_or(false);
-                
+                structure.mods.exists = cache
+                    .directory_structure
+                    .get("mods")
+                    .copied()
+                    .unwrap_or(false);
+                structure.config.exists = cache
+                    .directory_structure
+                    .get("config")
+                    .copied()
+                    .unwrap_or(false);
+                structure.resourcepacks.exists = cache
+                    .directory_structure
+                    .get("resourcepacks")
+                    .copied()
+                    .unwrap_or(false);
+                structure.shaderpacks.exists = cache
+                    .directory_structure
+                    .get("shaderpacks")
+                    .copied()
+                    .unwrap_or(false);
+
                 // Try to load mod info from JAR cache for each cached filename
                 if let Some(ref mut jar_cache) = self.jar_cache {
                     for filename in &cache.jar_hashes {
-                        if let Some(mod_info) = jar_cache.get_by_filename(filename, config.cache_ttl_hours) {
+                        if let Some(mod_info) =
+                            jar_cache.get_by_filename(filename, config.cache_ttl_hours)
+                        {
                             structure.mods.mods.push(mod_info);
                         }
                     }
                 }
-                
+
                 info!("Loaded {} mods from cache", structure.mods.mods.len());
             }
-            
+
             self.structure = Some(structure);
             return Ok(self.structure.as_ref().unwrap());
         }
@@ -268,7 +288,9 @@ where
                 .mods
                 .iter()
                 .filter_map(|mod_info| {
-                    mod_info.file_path().and_then(|p| p.file_name())
+                    mod_info
+                        .file_path()
+                        .and_then(|p| p.file_name())
                         .and_then(|name| name.to_str())
                         .map(|s| s.to_lowercase())
                 })
@@ -290,10 +312,10 @@ where
         }
 
         // Save JAR cache if it exists
-        if let Some(ref jar_cache) = self.jar_cache {
-            if let Err(e) = jar_cache.save_cache_index() {
-                debug!("Failed to save JAR cache index: {}", e);
-            }
+        if let Some(ref jar_cache) = self.jar_cache
+            && let Err(e) = jar_cache.save_cache_index()
+        {
+            debug!("Failed to save JAR cache index: {}", e);
         }
 
         // Log final cache statistics if enabled
@@ -304,7 +326,9 @@ where
                 final_cache_misses = stats.misses,
                 final_hit_rate = if stats.hits + stats.misses > 0 {
                     (stats.hits as f64 / (stats.hits + stats.misses) as f64) * 100.0
-                } else { 0.0 },
+                } else {
+                    0.0
+                },
                 total_mods_found = structure.mods.mods.len(),
                 "Final scan statistics"
             );
@@ -424,21 +448,24 @@ where
                 .mods
                 .iter()
                 .find(|m| m.display_name().unwrap_or("unknown") == version_mismatch.mod_name)
+                && let Some(target_mod) =
+                    other_structure.mods.mods.iter().find(|m| {
+                        m.display_name().unwrap_or("unknown") == version_mismatch.mod_name
+                    })
             {
-                if let Some(target_mod) = other_structure
-                    .mods
-                    .mods
-                    .iter()
-                    .find(|m| m.display_name().unwrap_or("unknown") == version_mismatch.mod_name)
-                {
-                    plan.add_action(SyncAction::UpdateMod {
-                        mod_id: version_mismatch.mod_id.clone(),
-                        from_version: version_mismatch.server_version.clone(),
-                        to_version: version_mismatch.client_version.clone(),
-                        current_path: target_mod.file_path().unwrap_or(&std::path::PathBuf::new()).to_path_buf(),
-                        new_path: source_mod.file_path().unwrap_or(&std::path::PathBuf::new()).to_path_buf(),
-                    });
-                }
+                plan.add_action(SyncAction::UpdateMod {
+                    mod_id: version_mismatch.mod_id.clone(),
+                    from_version: version_mismatch.server_version.clone(),
+                    to_version: version_mismatch.client_version.clone(),
+                    current_path: target_mod
+                        .file_path()
+                        .unwrap_or(&std::path::PathBuf::new())
+                        .to_path_buf(),
+                    new_path: source_mod
+                        .file_path()
+                        .unwrap_or(&std::path::PathBuf::new())
+                        .to_path_buf(),
+                });
             }
         }
 
@@ -475,18 +502,25 @@ where
                     target: SyncTarget::Server,
                 } => {
                     // Upload the mod file
-                    let remote_path = PathBuf::from("mods")
-                        .join(mod_info.file_path().and_then(|p| p.file_name()).unwrap_or_default());
+                    let remote_path = PathBuf::from("mods").join(
+                        mod_info
+                            .file_path()
+                            .and_then(|p| p.file_name())
+                            .unwrap_or_default(),
+                    );
 
                     self.connector
                         .upload_file(
-                            &mod_info.file_path().unwrap_or(&std::path::PathBuf::new()).to_path_buf(),
+                            mod_info.file_path().unwrap_or(&std::path::PathBuf::new()),
                             &remote_path,
                             None, // Progress callbacks not supported for individual file operations yet
                         )
                         .await
                         .map_err(|e| ManagerError::UpdateFailed {
-                            action: format!("Add mod {}", mod_info.display_name().unwrap_or("unknown")),
+                            action: format!(
+                                "Add mod {}",
+                                mod_info.display_name().unwrap_or("unknown")
+                            ),
                             reason: e.to_string(),
                         })?;
                 }
@@ -497,14 +531,21 @@ where
                     ..
                 } => {
                     // Delete the mod file
-                    let remote_path = PathBuf::from("mods")
-                        .join(mod_info.file_path().and_then(|p| p.file_name()).unwrap_or_default());
+                    let remote_path = PathBuf::from("mods").join(
+                        mod_info
+                            .file_path()
+                            .and_then(|p| p.file_name())
+                            .unwrap_or_default(),
+                    );
 
                     self.connector
                         .delete_file(&remote_path)
                         .await
                         .map_err(|e| ManagerError::UpdateFailed {
-                            action: format!("Remove mod {}", mod_info.display_name().unwrap_or("unknown")),
+                            action: format!(
+                                "Remove mod {}",
+                                mod_info.display_name().unwrap_or("unknown")
+                            ),
                             reason: e.to_string(),
                         })?;
                 }
@@ -534,7 +575,7 @@ where
                         )
                         .await
                         .map_err(|e| ManagerError::UpdateFailed {
-                            action: format!("Update mod {}", mod_id),
+                            action: format!("Update mod {mod_id}"),
                             reason: e.to_string(),
                         })?;
                 }
@@ -583,7 +624,7 @@ where
     }
 
     async fn check_directory_exists(&self, path: &std::path::Path) -> Result<bool> {
-        let files = self.connector.list_files(&path.to_path_buf()).await;
+        let files = self.connector.list_files(path).await;
         Ok(files.is_ok())
     }
 }

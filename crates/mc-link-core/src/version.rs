@@ -1,9 +1,9 @@
 #![allow(dead_code)]
 
+use serde::Serialize;
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
-use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Version {
@@ -15,28 +15,28 @@ impl Version {
     /// Parse a version string, trying semver first, then falling back to string
     pub fn parse(version_str: &str) -> Self {
         let normalized = Self::normalize_version_string(version_str);
-        
+
         if let Ok(version) = semver::Version::parse(&normalized) {
             return Version::Semver(version);
         }
-        
-        if let Some(semver_like) = Self::try_semver_like(&normalized) {
-            if let Ok(version) = semver::Version::parse(&semver_like) {
-                return Version::Semver(version);
-            }
+
+        if let Some(semver_like) = Self::try_semver_like(&normalized)
+            && let Ok(version) = semver::Version::parse(&semver_like)
+        {
+            return Version::Semver(version);
         }
-        
+
         Version::String(version_str.to_string())
     }
 
     /// Normalize common version string patterns
     fn normalize_version_string(version: &str) -> String {
         let mut normalized = version.trim().to_string();
-        
+
         if normalized.starts_with('v') || normalized.starts_with('V') {
             normalized = normalized[1..].to_string();
         }
-        
+
         if normalized.ends_with(".jar") {
             normalized = normalized[..normalized.len() - 4].to_string();
         }
@@ -49,12 +49,15 @@ impl Version {
         if let Some(caps) = regex::Regex::new(r"^(\d+)\.(\d+)$").ok()?.captures(version) {
             return Some(format!("{}.{}.0", &caps[1], &caps[2]));
         }
-        
+
         if let Some(caps) = regex::Regex::new(r"^(\d+)$").ok()?.captures(version) {
             return Some(format!("{}.0.0", &caps[1]));
         }
-        
-        if regex::Regex::new(r"^\d+\.\d+\.\d+-.+$").ok()?.is_match(version) {
+
+        if regex::Regex::new(r"^\d+\.\d+\.\d+-.+$")
+            .ok()?
+            .is_match(version)
+        {
             return Some(version.to_string());
         }
 
@@ -94,8 +97,8 @@ impl FromStr for Version {
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Version::Semver(v) => write!(f, "{}", v),
-            Version::String(s) => write!(f, "{}", s),
+            Version::Semver(v) => write!(f, "{v}"),
+            Version::String(s) => write!(f, "{s}"),
         }
     }
 }

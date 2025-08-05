@@ -91,7 +91,7 @@ impl GlobalJarCache {
         let jar_cache_dir = cache_dir.join("jars");
         std::fs::create_dir_all(&jar_cache_dir).map_err(|e| CoreError::FileOperationFailed {
             operation: "create jar cache directory".to_string(),
-            reason: format!("Failed to create cache directory: {}", e),
+            reason: format!("Failed to create cache directory: {e}"),
         })?;
 
         let max_size_bytes = max_size_mb as u64 * 1024 * 1024;
@@ -209,7 +209,8 @@ impl GlobalJarCache {
         mod_info: ModInfo,
     ) -> Result<()> {
         // Check if we need to evict entries to make space
-        while self.current_size_bytes + size > self.max_size_bytes && !self.index.entries.is_empty() {
+        while self.current_size_bytes + size > self.max_size_bytes && !self.index.entries.is_empty()
+        {
             self.evict_lru()?;
         }
 
@@ -244,11 +245,11 @@ impl GlobalJarCache {
             .min_by_key(|(_, entry)| entry.last_accessed)
             .map(|(hash, _)| hash.clone());
 
-        if let Some(hash) = oldest_hash {
-            if let Some(entry) = self.index.entries.remove(&hash) {
-                self.current_size_bytes = self.current_size_bytes.saturating_sub(entry.size);
-                self.remove_cache_file(&hash)?;
-            }
+        if let Some(hash) = oldest_hash
+            && let Some(entry) = self.index.entries.remove(&hash)
+        {
+            self.current_size_bytes = self.current_size_bytes.saturating_sub(entry.size);
+            self.remove_cache_file(&hash)?;
         }
 
         Ok(())
@@ -313,13 +314,13 @@ impl GlobalJarCache {
         let content =
             std::fs::read_to_string(&index_file).map_err(|e| CoreError::FileOperationFailed {
                 operation: "read cache index".to_string(),
-                reason: format!("Failed to read cache index: {}", e),
+                reason: format!("Failed to read cache index: {e}"),
             })?;
 
         let index: CacheIndex =
             serde_json::from_str(&content).map_err(|e| CoreError::FileOperationFailed {
                 operation: "parse cache index".to_string(),
-                reason: format!("Failed to parse cache index: {}", e),
+                reason: format!("Failed to parse cache index: {e}"),
             })?;
 
         self.current_size_bytes = index.entries.values().map(|e| e.size).sum();
@@ -336,13 +337,13 @@ impl GlobalJarCache {
         let content = serde_json::to_string_pretty(&self.index).map_err(|e| {
             CoreError::FileOperationFailed {
                 operation: "serialize cache index".to_string(),
-                reason: format!("Failed to serialize cache index: {}", e),
+                reason: format!("Failed to serialize cache index: {e}"),
             }
         })?;
 
         std::fs::write(&index_file, content).map_err(|e| CoreError::FileOperationFailed {
             operation: "write cache index".to_string(),
-            reason: format!("Failed to write cache index: {}", e),
+            reason: format!("Failed to write cache index: {e}"),
         })?;
 
         Ok(())
@@ -350,7 +351,7 @@ impl GlobalJarCache {
 
     /// Loads a single cache entry from disk.
     fn load_cache_entry(&self, hash: &str) -> Result<CachedJarInfo> {
-        let entry_file = self.cache_dir.join(format!("{}.json", hash));
+        let entry_file = self.cache_dir.join(format!("{hash}.json"));
         let content =
             std::fs::read_to_string(&entry_file).map_err(|e| CoreError::FileOperationFailed {
                 operation: "read cache entry".to_string(),
@@ -359,22 +360,26 @@ impl GlobalJarCache {
 
         serde_json::from_str(&content).map_err(|e| CoreError::FileOperationFailed {
             operation: "parse cache entry".to_string(),
-            reason: format!("Failed to parse cache entry {}: {}", entry_file.display(), e),
+            reason: format!(
+                "Failed to parse cache entry {}: {}",
+                entry_file.display(),
+                e
+            ),
         })
     }
 
     /// Saves a single cache entry to disk.
     fn save_cache_entry(&self, hash: &str, entry: &CachedJarInfo) -> Result<()> {
-        let entry_file = self.cache_dir.join(format!("{}.json", hash));
+        let entry_file = self.cache_dir.join(format!("{hash}.json"));
         let content =
             serde_json::to_string_pretty(entry).map_err(|e| CoreError::FileOperationFailed {
                 operation: "serialize cache entry".to_string(),
-                reason: format!("Failed to serialize cache entry: {}", e),
+                reason: format!("Failed to serialize cache entry: {e}"),
             })?;
 
         std::fs::write(&entry_file, content).map_err(|e| CoreError::FileOperationFailed {
             operation: "write cache entry".to_string(),
-            reason: format!("Failed to write cache entry: {}", e),
+            reason: format!("Failed to write cache entry: {e}"),
         })?;
 
         Ok(())
@@ -382,11 +387,11 @@ impl GlobalJarCache {
 
     /// Removes a cache file from disk.
     fn remove_cache_file(&self, hash: &str) -> Result<()> {
-        let entry_file = self.cache_dir.join(format!("{}.json", hash));
+        let entry_file = self.cache_dir.join(format!("{hash}.json"));
         if entry_file.exists() {
             std::fs::remove_file(&entry_file).map_err(|e| CoreError::FileOperationFailed {
                 operation: "remove cache file".to_string(),
-                reason: format!("Failed to remove cache file: {}", e),
+                reason: format!("Failed to remove cache file: {e}"),
             })?;
         }
         Ok(())
@@ -484,7 +489,7 @@ impl ServerStructureCache {
 
     /// Loads the structure cache from disk.
     pub fn load(server_id: String, cache_dir: &Path) -> Result<Self> {
-        let cache_file = cache_dir.join(format!("structure_{}.json", server_id));
+        let cache_file = cache_dir.join(format!("structure_{server_id}.json"));
         if !cache_file.exists() {
             return Ok(Self::new(server_id));
         }

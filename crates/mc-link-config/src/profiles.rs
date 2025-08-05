@@ -97,7 +97,7 @@ impl ProfileManager {
         std::fs::create_dir_all(&profiles_dir).map_err(|e| {
             ConfigError::io_error(
                 "create profiles directory",
-                format!("Failed to create profiles directory: {}", e),
+                format!("Failed to create profiles directory: {e}"),
                 Some(e),
             )
         })?;
@@ -127,7 +127,7 @@ impl ProfileManager {
             let content = std::fs::read_to_string(&index_file).map_err(|e| {
                 ConfigError::io_error(
                     "read profile index",
-                    format!("Failed to read profile index: {}", e),
+                    format!("Failed to read profile index: {e}"),
                     Some(e),
                 )
             })?;
@@ -135,7 +135,7 @@ impl ProfileManager {
             serde_json::from_str(&content).map_err(|e| {
                 ConfigError::serialization_error(
                     "JSON",
-                    format!("Failed to parse profile index: {}", e),
+                    format!("Failed to parse profile index: {e}"),
                     Some(Box::new(e)),
                 )
             })
@@ -154,7 +154,7 @@ impl ProfileManager {
         let content = serde_json::to_string_pretty(index).map_err(|e| {
             ConfigError::serialization_error(
                 "JSON",
-                format!("Failed to serialize profile index: {}", e),
+                format!("Failed to serialize profile index: {e}"),
                 Some(Box::new(e)),
             )
         })?;
@@ -162,7 +162,7 @@ impl ProfileManager {
         std::fs::write(&index_file, content).map_err(|e| {
             ConfigError::io_error(
                 "write profile index",
-                format!("Failed to write profile index: {}", e),
+                format!("Failed to write profile index: {e}"),
                 Some(e),
             )
         })?;
@@ -203,7 +203,7 @@ impl ProfileManager {
         let content = serde_json::to_string_pretty(&profile).map_err(|e| {
             ConfigError::serialization_error(
                 "JSON",
-                format!("Failed to serialize profile: {}", e),
+                format!("Failed to serialize profile: {e}"),
                 Some(Box::new(e)),
             )
         })?;
@@ -211,7 +211,7 @@ impl ProfileManager {
         std::fs::write(&profile_file, content).map_err(|e| {
             ConfigError::io_error(
                 "write profile",
-                format!("Failed to write profile file: {}", e),
+                format!("Failed to write profile file: {e}"),
                 Some(e),
             )
         })?;
@@ -243,12 +243,12 @@ impl ProfileManager {
         }
 
         // Remove file
-        let profile_file = self.profiles_dir.join(format!("{}.json", name));
+        let profile_file = self.profiles_dir.join(format!("{name}.json"));
         if profile_file.exists() {
             std::fs::remove_file(&profile_file).map_err(|e| {
                 ConfigError::io_error(
                     "remove profile file",
-                    format!("Failed to remove profile file: {}", e),
+                    format!("Failed to remove profile file: {e}"),
                     Some(e),
                 )
             })?;
@@ -274,23 +274,24 @@ impl ProfileManager {
         for entry in std::fs::read_dir(&self.profiles_dir).map_err(|e| {
             ConfigError::io_error(
                 "read profiles directory",
-                format!("Failed to read profiles directory: {}", e),
+                format!("Failed to read profiles directory: {e}"),
                 Some(e),
             )
         })? {
             let entry = entry.map_err(|e| {
                 ConfigError::io_error(
                     "read directory entry",
-                    format!("Failed to read directory entry: {}", e),
+                    format!("Failed to read directory entry: {e}"),
                     Some(e),
                 )
             })?;
 
             let path = entry.path();
-            if path.is_file() && path.extension().map_or(false, |ext| ext == "json") {
-                if path.file_name().map_or(true, |name| name != "index.json") {
-                    self.process_profile_file(&path)?;
-                }
+            if path.is_file()
+                && path.extension().is_some_and(|ext| ext == "json")
+                && path.file_name().is_none_or(|name| name != "index.json")
+            {
+                self.process_profile_file(&path)?;
             }
         }
 
@@ -302,7 +303,7 @@ impl ProfileManager {
         let content = std::fs::read_to_string(profile_path).map_err(|e| {
             ConfigError::io_error(
                 "read profile file",
-                format!("Failed to read profile file: {}", e),
+                format!("Failed to read profile file: {e}"),
                 Some(e),
             )
         })?;
@@ -310,7 +311,7 @@ impl ProfileManager {
         let profile: CompatibilityProfile = serde_json::from_str(&content).map_err(|e| {
             ConfigError::serialization_error(
                 "JSON",
-                format!("Failed to parse profile file: {}", e),
+                format!("Failed to parse profile file: {e}"),
                 Some(Box::new(e)),
             )
         })?;

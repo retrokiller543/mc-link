@@ -2,7 +2,7 @@ use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Ensures a connector is connected before performing operations.
 ///
@@ -95,7 +95,6 @@ pub enum ModLoader {
     Unknown,
 }
 
-
 /// Callback function for tracking file transfer progress.
 ///
 /// Called periodically during file operations with (bytes_transferred, total_bytes).
@@ -121,30 +120,27 @@ pub trait ServerConnector: Send + Sync {
     /// Upload a file to the server
     fn upload_file(
         &self,
-        local_path: &PathBuf,
-        remote_path: &PathBuf,
+        local_path: &Path,
+        remote_path: &Path,
         progress: Option<ProgressCallback>,
     ) -> impl Future<Output = Result<()>> + Send;
 
     /// Download a file from the server
     fn download_file(
         &self,
-        remote_path: &PathBuf,
-        local_path: &PathBuf,
+        remote_path: &Path,
+        local_path: &Path,
         progress: Option<ProgressCallback>,
     ) -> impl Future<Output = Result<()>> + Send;
 
     /// List files in a remote directory
-    fn list_files(
-        &self,
-        remote_path: &PathBuf,
-    ) -> impl Future<Output = Result<Vec<PathBuf>>> + Send;
+    fn list_files(&self, remote_path: &Path) -> impl Future<Output = Result<Vec<PathBuf>>> + Send;
 
     /// Delete a file on the server
-    fn delete_file(&self, remote_path: &PathBuf) -> impl Future<Output = Result<()>> + Send;
+    fn delete_file(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send;
 
     /// Create a directory on the server
-    fn create_directory(&self, remote_path: &PathBuf) -> impl Future<Output = Result<()>> + Send;
+    fn create_directory(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send;
 
     /// Execute a server command (if supported)
     fn execute_command(&self, command: &str) -> impl Future<Output = Result<String>> + Send;

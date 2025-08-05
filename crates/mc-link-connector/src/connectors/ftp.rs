@@ -4,7 +4,7 @@ use mc_link_core::{
     CoreError, ProgressCallback, Result, ServerConnector, ServerInfo, ServerStatus,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use suppaftp::AsyncFtpStream;
 use suppaftp::list::File;
@@ -82,18 +82,18 @@ impl ServerConnector for FtpConnector {
 
         async move {
             // Connect to FTP server
-            let mut ftp_stream_instance = AsyncFtpStream::connect(format!("{}:{}", host, port))
+            let mut ftp_stream_instance = AsyncFtpStream::connect(format!("{host}:{port}"))
                 .await
                 .map_err(|e| CoreError::ConnectionFailed {
-                    message: format!("Failed to connect to FTP server: {}", e),
-                })?;
+                message: format!("Failed to connect to FTP server: {e}"),
+            })?;
 
             // Login with credentials
             ftp_stream_instance
                 .login(&username, &password)
                 .await
                 .map_err(|e| CoreError::AuthenticationFailed {
-                    reason: format!("FTP login failed: {}", e),
+                    reason: format!("FTP login failed: {e}"),
                 })?;
 
             // Set binary mode for file transfers
@@ -101,7 +101,7 @@ impl ServerConnector for FtpConnector {
                 .transfer_type(suppaftp::types::FileType::Binary)
                 .await
                 .map_err(|e| CoreError::NetworkError {
-                    message: format!("Failed to set binary mode: {}", e),
+                    message: format!("Failed to set binary mode: {e}"),
                 })?;
 
             // Try to change to base directory to verify it exists
@@ -163,12 +163,10 @@ impl ServerConnector for FtpConnector {
     #[tracing::instrument(skip(self, progress), fields(local_path = %local_path.display(), remote_path = %remote_path.display()))]
     fn upload_file(
         &self,
-        local_path: &PathBuf,
-        remote_path: &PathBuf,
+        local_path: &Path,
+        remote_path: &Path,
         progress: Option<ProgressCallback>,
-    ) -> impl std::future::Future<Output = Result<()>> + Send {
-        let local_path = local_path.clone();
-        let remote_path = remote_path.clone();
+    ) -> impl Future<Output = Result<()>> + Send {
         let ftp_stream = self.ftp_stream.clone();
         let connected = self.connected.clone();
 
@@ -217,7 +215,7 @@ impl ServerConnector for FtpConnector {
                 .put_file(&remote_path.to_slash_lossy(), &mut buffer_slice)
                 .await
                 .map_err(|e| CoreError::NetworkError {
-                    message: format!("Failed to upload file: {}", e),
+                    message: format!("Failed to upload file: {e}"),
                 })?;
 
             if let Some(callback) = progress {
@@ -231,12 +229,10 @@ impl ServerConnector for FtpConnector {
     #[tracing::instrument(skip(self, progress), fields(remote_path = %remote_path.display(), local_path = %local_path.display()))]
     fn download_file(
         &self,
-        remote_path: &PathBuf,
-        local_path: &PathBuf,
+        remote_path: &Path,
+        local_path: &Path,
         progress: Option<ProgressCallback>,
-    ) -> impl std::future::Future<Output = Result<()>> + Send {
-        let remote_path = remote_path.clone();
-        let local_path = local_path.clone();
+    ) -> impl Future<Output = Result<()>> + Send {
         let ftp_stream = self.ftp_stream.clone();
         let connected = self.connected.clone();
 
@@ -277,7 +273,7 @@ impl ServerConnector for FtpConnector {
                 })
                 .await
                 .map_err(|e| CoreError::NetworkError {
-                    message: format!("Failed to download file: {}", e),
+                    message: format!("Failed to download file: {e}"),
                 })?;
 
             let total_size = buffer.len() as u64;
@@ -298,11 +294,7 @@ impl ServerConnector for FtpConnector {
         }
     }
 
-    fn list_files(
-        &self,
-        remote_path: &PathBuf,
-    ) -> impl std::future::Future<Output = Result<Vec<PathBuf>>> + Send {
-        let remote_path = remote_path.clone();
+    fn list_files(&self, remote_path: &Path) -> impl Future<Output = Result<Vec<PathBuf>>> + Send {
         let ftp_stream = self.ftp_stream.clone();
         let connected = self.connected.clone();
 
@@ -322,7 +314,7 @@ impl ServerConnector for FtpConnector {
                 .list(Some(&remote_path.to_slash_lossy()))
                 .await
                 .map_err(|e| CoreError::NetworkError {
-                    message: format!("Failed to list files: {}", e),
+                    message: format!("Failed to list files: {e}"),
                 })?;
 
             let files: Vec<PathBuf> = entries
@@ -346,11 +338,7 @@ impl ServerConnector for FtpConnector {
         }
     }
 
-    fn delete_file(
-        &self,
-        remote_path: &PathBuf,
-    ) -> impl std::future::Future<Output = Result<()>> + Send {
-        let remote_path = remote_path.clone();
+    fn delete_file(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send {
         let ftp_stream = self.ftp_stream.clone();
         let connected = self.connected.clone();
 
@@ -377,18 +365,14 @@ impl ServerConnector for FtpConnector {
                         .await
                         .map_err(|e| CoreError::FileOperationFailed {
                             operation: "delete file/directory".to_string(),
-                            reason: format!("Failed to delete: {}", e),
+                            reason: format!("Failed to delete: {e}"),
                         })
                 }
             }
         }
     }
 
-    fn create_directory(
-        &self,
-        remote_path: &PathBuf,
-    ) -> impl std::future::Future<Output = Result<()>> + Send {
-        let remote_path = remote_path.clone();
+    fn create_directory(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send {
         let ftp_stream = self.ftp_stream.clone();
         let connected = self.connected.clone();
 
@@ -410,22 +394,17 @@ impl ServerConnector for FtpConnector {
                 .await
                 .map_err(|e| CoreError::FileOperationFailed {
                     operation: "create directory".to_string(),
-                    reason: format!("Failed to create directory: {}", e),
+                    reason: format!("Failed to create directory: {e}"),
                 })?;
 
             Ok(())
         }
     }
 
-    fn execute_command(
-        &self,
-        _command: &str,
-    ) -> impl std::future::Future<Output = Result<String>> + Send {
-        async move {
-            Err(CoreError::ServerOperationFailed {
-                operation: "execute command".to_string(),
-                reason: "Command execution not supported for FTP connector".to_string(),
-            })
-        }
+    async fn execute_command(&self, _command: &str) -> Result<String> {
+        Err(CoreError::ServerOperationFailed {
+            operation: "execute command".to_string(),
+            reason: "Command execution not supported for FTP connector".to_string(),
+        })
     }
 }

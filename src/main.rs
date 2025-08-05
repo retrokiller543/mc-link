@@ -201,13 +201,21 @@ async fn handle_cli_command(
                         Ok(structure) => {
                             println!("✓ Scan complete!");
                             let mod_count = structure.mods.mods.len();
-                            println!("Found {} mods on server.", mod_count);
+                            println!("Found {mod_count} mods on server.");
 
                             if target.detailed {
                                 println!("\nMod details:");
                                 for (i, mod_info) in structure.mods.mods.iter().enumerate() {
-                                    let version = mod_info.version().map(|v| v.as_string()).unwrap_or("unknown".to_string());
-                                    println!("  {}. {} ({})", i + 1, mod_info.display_name().unwrap_or("unknown"), version);
+                                    let version = mod_info
+                                        .version()
+                                        .map(|v| v.as_string())
+                                        .unwrap_or("unknown".to_string());
+                                    println!(
+                                        "  {}. {} ({})",
+                                        i + 1,
+                                        mod_info.display_name().unwrap_or("unknown"),
+                                        version
+                                    );
                                 }
                             }
                         }
@@ -221,15 +229,22 @@ async fn handle_cli_command(
                         if let Some(stats) = manager.cache_stats() {
                             println!("\n📊 Cache Statistics:");
                             println!("  Total entries: {}", stats.entry_count);
-                            println!("  Cache size: {} / {}", stats.total_size_formatted(), stats.max_size_formatted());
+                            println!(
+                                "  Cache size: {} / {}",
+                                stats.total_size_formatted(),
+                                stats.max_size_formatted()
+                            );
                             println!("  Usage: {:.1}%", stats.usage_percentage() * 100.0);
                             println!("  Session hits: {}", stats.hits);
                             println!("  Session misses: {}", stats.misses);
-                            
+
                             let total_requests = stats.hits + stats.misses;
                             if total_requests > 0 {
                                 let hit_rate = (stats.hits as f64 / total_requests as f64) * 100.0;
-                                println!("  Hit rate: {:.1}% ({}/{})", hit_rate, stats.hits, total_requests);
+                                println!(
+                                    "  Hit rate: {:.1}% ({}/{})",
+                                    hit_rate, stats.hits, total_requests
+                                );
                             }
                         } else {
                             println!("\n📊 Cache Statistics:");
@@ -269,7 +284,8 @@ async fn handle_cli_command(
                     MinecraftManager::from_config(source_config)
                 } else {
                     MinecraftManager::from_config(source_config).with_caching()?
-                }.with_progress_reporter(progress_reporter);
+                }
+                .with_progress_reporter(progress_reporter);
                 let mut target_manager = if cache_overrides.disabled {
                     MinecraftManager::from_config(target_config)
                 } else {
@@ -346,7 +362,8 @@ async fn handle_cli_command(
                     MinecraftManager::from_config(source_config)
                 } else {
                     MinecraftManager::from_config(source_config).with_caching()?
-                }.with_progress_reporter(progress_reporter);
+                }
+                .with_progress_reporter(progress_reporter);
                 let mut target_manager = if cache_overrides.disabled {
                     MinecraftManager::from_config(target_config)
                 } else {

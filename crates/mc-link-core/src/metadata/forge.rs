@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
-use std::io::Read;
-use serde::{Deserialize, Serialize};
-use toml::Value;
-use zip::ZipArchive;
 use crate::prelude::Authors;
 use crate::traits::ExtractJar;
 use crate::version::Version;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Read;
+use toml::Value;
+use zip::ZipArchive;
 
 type Table = BTreeMap<String, Value>;
 
@@ -72,7 +72,7 @@ pub enum ForgeOrdering {
     Before,
     After,
     #[default]
-    None
+    None,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -106,20 +106,20 @@ impl ExtractJar for ForgeMetadata {
     const FILE_PATH: &'static str = "META-INF/mods.toml";
 
     fn from_archive(archive: &mut ZipArchive<std::fs::File>) -> crate::Result<Self> {
-        let mut file = archive.by_name(Self::FILE_PATH).map_err(|e| {
-            crate::CoreError::JarError {
-                file: Self::FILE_PATH.to_string(),
-                reason: format!("Failed to read file from JAR: {}", e),
-            }
-        })?;
+        let mut file =
+            archive
+                .by_name(Self::FILE_PATH)
+                .map_err(|e| crate::CoreError::JarError {
+                    file: Self::FILE_PATH.to_string(),
+                    reason: format!("Failed to read file from JAR: {e}"),
+                })?;
 
         let mut contents = String::new();
-        file.read_to_string(&mut contents).map_err(|e| {
-            crate::CoreError::JarError {
+        file.read_to_string(&mut contents)
+            .map_err(|e| crate::CoreError::JarError {
                 file: Self::FILE_PATH.to_string(),
-                reason: format!("Failed to read file contents: {}", e),
-            }
-        })?;
+                reason: format!("Failed to read file contents: {e}"),
+            })?;
 
         toml::from_str(&contents).map_err(Into::into)
     }

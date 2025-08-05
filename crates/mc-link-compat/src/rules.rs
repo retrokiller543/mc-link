@@ -183,18 +183,17 @@ pub fn check_compatibility(
         // Check if mod exists on server
         if let Some(server_mod) = server_map.get(mod_id) {
             // Check version compatibility
-            if client_mod.version() != server_mod.version() {
-                if let (Some(client_ver), Some(server_ver)) =
+            if client_mod.version() != server_mod.version()
+                && let (Some(client_ver), Some(server_ver)) =
                     (client_mod.version(), server_mod.version())
-                {
-                    result.version_mismatches.push(VersionMismatch {
-                        mod_id: mod_id.to_string(),
-                        mod_name: client_mod.display_name().unwrap_or("unknown").to_string(),
-                        client_version: client_ver.as_string(),
-                        server_version: server_ver.as_string(),
-                    });
-                    result.is_compatible = false;
-                }
+            {
+                result.version_mismatches.push(VersionMismatch {
+                    mod_id: mod_id.to_string(),
+                    mod_name: client_mod.display_name().unwrap_or("unknown").to_string(),
+                    client_version: client_ver.as_string(),
+                    server_version: server_ver.as_string(),
+                });
+                result.is_compatible = false;
             }
         } else {
             result.missing_on_server.push(client_mod.clone());

@@ -126,7 +126,7 @@ impl fmt::Display for ProgressUpdate {
         )?;
 
         if let Some(ref message) = self.message {
-            write!(f, " - {}", message)?;
+            write!(f, " - {message}")?;
         }
 
         if let Some(throughput) = self.throughput {

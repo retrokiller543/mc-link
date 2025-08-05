@@ -345,7 +345,7 @@ impl ServersConfig {
             let content = std::fs::read_to_string(&config_file).map_err(|e| {
                 ConfigError::io_error(
                     "read servers config",
-                    format!("Failed to read servers.toml: {}", e),
+                    format!("Failed to read servers.toml: {e}"),
                     Some(e),
                 )
             })?;
@@ -353,7 +353,7 @@ impl ServersConfig {
             toml::from_str(&content).map_err(|e| {
                 ConfigError::serialization_error(
                     "TOML",
-                    format!("Failed to parse servers.toml: {}", e),
+                    format!("Failed to parse servers.toml: {e}"),
                     Some(Box::new(e)),
                 )
             })
@@ -372,7 +372,7 @@ impl ServersConfig {
         let content = toml::to_string_pretty(self).map_err(|e| {
             ConfigError::serialization_error(
                 "TOML",
-                format!("Failed to serialize servers config: {}", e),
+                format!("Failed to serialize servers config: {e}"),
                 Some(Box::new(e)),
             )
         })?;
@@ -380,7 +380,7 @@ impl ServersConfig {
         std::fs::write(&config_file, content).map_err(|e| {
             ConfigError::io_error(
                 "write servers config",
-                format!("Failed to write servers.toml: {}", e),
+                format!("Failed to write servers.toml: {e}"),
                 Some(e),
             )
         })?;
@@ -393,7 +393,7 @@ impl ServersConfig {
         for (id, server) in &self.servers {
             if server.id != *id {
                 return Err(ConfigError::invalid_config(
-                    format!("servers.{}", id),
+                    format!("servers.{id}"),
                     "Server ID in config doesn't match map key",
                     None,
                 ));

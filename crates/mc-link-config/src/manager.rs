@@ -56,7 +56,7 @@ impl ManagerConfig {
             let content = std::fs::read_to_string(&config_file).map_err(|e| {
                 ConfigError::io_error(
                     "read manager config",
-                    format!("Failed to read manager.toml: {}", e),
+                    format!("Failed to read manager.toml: {e}"),
                     Some(e),
                 )
             })?;
@@ -64,7 +64,7 @@ impl ManagerConfig {
             toml::from_str(&content).map_err(|e| {
                 ConfigError::serialization_error(
                     "TOML",
-                    format!("Failed to parse manager.toml: {}", e),
+                    format!("Failed to parse manager.toml: {e}"),
                     Some(Box::new(e)),
                 )
             })
@@ -83,7 +83,7 @@ impl ManagerConfig {
         let content = toml::to_string_pretty(self).map_err(|e| {
             ConfigError::serialization_error(
                 "TOML",
-                format!("Failed to serialize managers config: {}", e),
+                format!("Failed to serialize managers config: {e}"),
                 Some(Box::new(e)),
             )
         })?;
@@ -91,7 +91,7 @@ impl ManagerConfig {
         std::fs::write(&config_file, content).map_err(|e| {
             ConfigError::io_error(
                 "write managers config",
-                format!("Failed to write manager.toml: {}", e),
+                format!("Failed to write manager.toml: {e}"),
                 Some(e),
             )
         })?;

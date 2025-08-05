@@ -4,11 +4,11 @@ use mc_link_core::{
     ensure_connected,
 };
 use std::collections::HashMap;
-use tracing::warn;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::warn;
 
 /// Connector for managing Minecraft servers on the local filesystem.
 ///
@@ -109,25 +109,25 @@ impl LocalConnector {
                 })?
         {
             let path = entry.path();
-            if let Some(extension) = path.extension() {
-                if extension == "jar" {
-                    let _name = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("unknown")
-                        .to_string();
+            if let Some(extension) = path.extension()
+                && extension == "jar"
+            {
+                let _name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown")
+                    .to_string();
 
-                    // Try to extract mod info from the JAR file
-                    match ModInfo::from_jar(&path) {
-                        Ok(mod_info) => mods.push(mod_info),
-                        Err(e) => {
-                            warn!(
-                                path = %path.display(),
-                                error = %e,
-                                "Failed to extract mod info from JAR file"
-                            );
-                            // Skip files we can't parse rather than creating invalid entries
-                        }
+                // Try to extract mod info from the JAR file
+                match ModInfo::from_jar(&path) {
+                    Ok(mod_info) => mods.push(mod_info),
+                    Err(e) => {
+                        warn!(
+                            path = %path.display(),
+                            error = %e,
+                            "Failed to extract mod info from JAR file"
+                        );
+                        // Skip files we can't parse rather than creating invalid entries
                     }
                 }
             }
@@ -138,67 +138,59 @@ impl LocalConnector {
 }
 
 impl ServerConnector for LocalConnector {
-    fn connect(&mut self) -> impl Future<Output = Result<()>> + Send {
-        async move {
-            if !self.server_path.exists() {
-                return Err(CoreError::ServerNotFound {
-                    server_id: self.server_path.display().to_string(),
-                });
-            }
-
-            if !self.server_path.is_dir() {
-                return Err(CoreError::InvalidConfiguration {
-                    details: "Server path is not a directory".to_string(),
-                });
-            }
-
-            self.connected = true;
-            Ok(())
+    async fn connect(&mut self) -> Result<()> {
+        if !self.server_path.exists() {
+            return Err(CoreError::ServerNotFound {
+                server_id: self.server_path.display().to_string(),
+            });
         }
+
+        if !self.server_path.is_dir() {
+            return Err(CoreError::InvalidConfiguration {
+                details: "Server path is not a directory".to_string(),
+            });
+        }
+
+        self.connected = true;
+        Ok(())
     }
 
-    fn disconnect(&mut self) -> impl Future<Output = Result<()>> + Send {
-        async move {
-            self.connected = false;
-            Ok(())
-        }
+    async fn disconnect(&mut self) -> Result<()> {
+        self.connected = false;
+        Ok(())
     }
 
-    fn is_connected(&self) -> impl Future<Output = bool> + Send {
-        async move { self.connected }
+    async fn is_connected(&self) -> bool {
+        self.connected
     }
 
-    fn get_server_info(&self) -> impl Future<Output = Result<ServerInfo>> + Send {
-        async move {
-            ensure_connected!(self);
+    async fn get_server_info(&self) -> Result<ServerInfo> {
+        ensure_connected!(self);
 
-            let properties = self.parse_properties().await?;
-            let mods = self.scan_mods().await?;
+        let properties = self.parse_properties().await?;
+        let mods = self.scan_mods().await?;
 
-            Ok(ServerInfo {
-                version: None,
-                properties,
-                mods,
-                status: ServerStatus::Unknown,
-                last_seen: None,
-            })
-        }
+        Ok(ServerInfo {
+            version: None,
+            properties,
+            mods,
+            status: ServerStatus::Unknown,
+            last_seen: None,
+        })
     }
 
     fn upload_file(
         &self,
-        local_path: &PathBuf,
-        remote_path: &PathBuf,
+        local_path: &Path,
+        remote_path: &Path,
         progress: Option<ProgressCallback>,
     ) -> impl Future<Output = Result<()>> + Send {
-        let local_path = local_path.clone();
-        let remote_path = remote_path.clone();
         let server_path = self.server_path.clone();
 
         async move {
             ensure_connected!(self);
 
-            let full_remote_path = server_path.join(&remote_path);
+            let full_remote_path = server_path.join(remote_path);
 
             if let Some(parent) = full_remote_path.parent() {
                 fs::create_dir_all(parent)
@@ -270,18 +262,16 @@ impl ServerConnector for LocalConnector {
 
     fn download_file(
         &self,
-        remote_path: &PathBuf,
-        local_path: &PathBuf,
+        remote_path: &Path,
+        local_path: &Path,
         progress: Option<ProgressCallback>,
     ) -> impl Future<Output = Result<()>> + Send {
-        let remote_path = remote_path.clone();
-        let local_path = local_path.clone();
         let server_path = self.server_path.clone();
 
         async move {
             ensure_connected!(self);
 
-            let full_remote_path = server_path.join(&remote_path);
+            let full_remote_path = server_path.join(remote_path);
 
             if let Some(parent) = local_path.parent() {
                 fs::create_dir_all(parent)
@@ -350,17 +340,13 @@ impl ServerConnector for LocalConnector {
         }
     }
 
-    fn list_files(
-        &self,
-        remote_path: &PathBuf,
-    ) -> impl Future<Output = Result<Vec<PathBuf>>> + Send {
-        let remote_path = remote_path.clone();
+    fn list_files(&self, remote_path: &Path) -> impl Future<Output = Result<Vec<PathBuf>>> + Send {
         let server_path = self.server_path.clone();
 
         async move {
             ensure_connected!(self);
 
-            let full_path = server_path.join(&remote_path);
+            let full_path = server_path.join(remote_path);
 
             if !full_path.exists() {
                 return Ok(Vec::new());
@@ -394,14 +380,13 @@ impl ServerConnector for LocalConnector {
         }
     }
 
-    fn delete_file(&self, remote_path: &PathBuf) -> impl Future<Output = Result<()>> + Send {
-        let remote_path = remote_path.clone();
+    fn delete_file(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send {
         let server_path = self.server_path.clone();
 
         async move {
             ensure_connected!(self);
 
-            let full_path = server_path.join(&remote_path);
+            let full_path = server_path.join(remote_path);
 
             if full_path.is_dir() {
                 fs::remove_dir_all(&full_path).await
@@ -417,14 +402,13 @@ impl ServerConnector for LocalConnector {
         }
     }
 
-    fn create_directory(&self, remote_path: &PathBuf) -> impl Future<Output = Result<()>> + Send {
-        let remote_path = remote_path.clone();
+    fn create_directory(&self, remote_path: &Path) -> impl Future<Output = Result<()>> + Send {
         let server_path = self.server_path.clone();
 
         async move {
             ensure_connected!(self);
 
-            let full_path = server_path.join(&remote_path);
+            let full_path = server_path.join(remote_path);
 
             fs::create_dir_all(&full_path)
                 .await
@@ -437,12 +421,10 @@ impl ServerConnector for LocalConnector {
         }
     }
 
-    fn execute_command(&self, _command: &str) -> impl Future<Output = Result<String>> + Send {
-        async move {
-            Err(CoreError::ServerOperationFailed {
-                operation: "execute command".to_string(),
-                reason: "Command execution not supported for local connector".to_string(),
-            })
-        }
+    async fn execute_command(&self, _command: &str) -> Result<String> {
+        Err(CoreError::ServerOperationFailed {
+            operation: "execute command".to_string(),
+            reason: "Command execution not supported for local connector".to_string(),
+        })
     }
 }

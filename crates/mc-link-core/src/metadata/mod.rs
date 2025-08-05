@@ -1,14 +1,14 @@
-use std::path::Path;
-use crate::{ModLoader, ModSide};
 use crate::traits::ExtractJar;
 use crate::version::Version;
+use crate::{ModLoader, ModSide};
+use std::path::Path;
 
+mod forge;
 mod manifest;
 mod neoforge;
-mod forge;
 
-pub use manifest::Manifest;
 pub use forge::ForgeMetadata;
+pub use manifest::Manifest;
 pub use neoforge::NeoforgeMetadata;
 
 /// Represents the authors of a mod, which can be either a single author or multiple authors.
@@ -31,7 +31,7 @@ pub struct ModInfo {
 pub enum LoaderMetadata {
     Forge(forge::ForgeMetadata),
     Neoforge(neoforge::NeoforgeMetadata),
-    Unknown
+    Unknown,
 }
 
 impl ModInfo {
@@ -39,7 +39,7 @@ impl ModInfo {
     #[tracing::instrument(skip(path), level = "debug", err)]
     pub fn from_jar(path: impl AsRef<Path>) -> crate::Result<Self> {
         let path = path.as_ref();
-        
+
         if !path.exists() {
             return Err(crate::CoreError::JarError {
                 file: path.to_string_lossy().to_string(),
@@ -47,37 +47,33 @@ impl ModInfo {
             });
         }
 
-        let file = std::fs::File::open(path).map_err(|e| {
-            crate::CoreError::JarError {
-                file: path.to_string_lossy().to_string(),
-                reason: format!("Failed to open file: {}", e),
-            }
+        let file = std::fs::File::open(path).map_err(|e| crate::CoreError::JarError {
+            file: path.to_string_lossy().to_string(),
+            reason: format!("Failed to open file: {e}"),
         })?;
 
-        let mut archive = zip::ZipArchive::new(file).map_err(|e| {
-            crate::CoreError::JarError {
-                file: path.to_string_lossy().to_string(),
-                reason: format!("Failed to read ZIP archive: {}", e),
-            }
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| crate::CoreError::JarError {
+            file: path.to_string_lossy().to_string(),
+            reason: format!("Failed to read ZIP archive: {e}"),
         })?;
 
         let manifest = Manifest::from_archive(&mut archive)?;
-        
+
         // Check which metadata files are available
         let can_parse_forge = ForgeMetadata::can_extract(&mut archive);
         let can_parse_neoforge = NeoforgeMetadata::can_extract(&mut archive);
-        
+
         tracing::debug!(
             jar_path = %path.display(),
             has_forge_toml = can_parse_forge,
             has_neoforge_toml = can_parse_neoforge,
             "Detected metadata files"
         );
-        
+
         // Try to parse metadata files, with debug file writing on failure
         let mut neoforge_meta = None;
         let mut forge_meta = None;
-        
+
         if can_parse_neoforge {
             match NeoforgeMetadata::from_archive(&mut archive) {
                 Ok(meta) => {
@@ -86,7 +82,13 @@ impl ModInfo {
                 }
                 Err(e) => {
                     // Write debug file for NeoForge parsing failure
-                    Self::write_toml_debug_file(&mut archive, "META-INF/neoforge.mods.toml", "neoforge", path, &e);
+                    Self::write_toml_debug_file(
+                        &mut archive,
+                        "META-INF/neoforge.mods.toml",
+                        "neoforge",
+                        path,
+                        &e,
+                    );
                     tracing::warn!(
                         jar_path = %path.display(),
                         error = %e,
@@ -95,7 +97,7 @@ impl ModInfo {
                 }
             }
         }
-        
+
         if can_parse_forge {
             match ForgeMetadata::from_archive(&mut archive) {
                 Ok(meta) => {
@@ -104,7 +106,13 @@ impl ModInfo {
                 }
                 Err(e) => {
                     // Write debug file for Forge parsing failure
-                    Self::write_toml_debug_file(&mut archive, "META-INF/mods.toml", "forge", path, &e);
+                    Self::write_toml_debug_file(
+                        &mut archive,
+                        "META-INF/mods.toml",
+                        "forge",
+                        path,
+                        &e,
+                    );
                     tracing::warn!(
                         jar_path = %path.display(),
                         error = %e,
@@ -113,7 +121,7 @@ impl ModInfo {
                 }
             }
         }
-        
+
         // Determine which metadata to use
         let loader_metadata = match (neoforge_meta, forge_meta) {
             (Some(neoforge), Some(_forge)) => {
@@ -156,26 +164,26 @@ impl ModInfo {
             .map(|filename| {
                 // First, try to extract the mod name from common patterns
                 let parts: Vec<&str> = filename.split(&['-', '_'][..]).collect();
-                
+
                 // Find where version-like patterns start
                 let version_start = parts.iter().position(|part| {
                     // Check if this part looks like a version
                     let first_char = part.chars().next().unwrap_or('a');
-                    first_char.is_ascii_digit() || 
-                    part.contains('.') || 
-                    part.eq_ignore_ascii_case("v") ||
-                    part.eq_ignore_ascii_case("forge") ||
-                    part.eq_ignore_ascii_case("fabric") ||
-                    part.eq_ignore_ascii_case("neoforge") ||
-                    part.parse::<f64>().is_ok()
+                    first_char.is_ascii_digit()
+                        || part.contains('.')
+                        || part.eq_ignore_ascii_case("v")
+                        || part.eq_ignore_ascii_case("forge")
+                        || part.eq_ignore_ascii_case("fabric")
+                        || part.eq_ignore_ascii_case("neoforge")
+                        || part.parse::<f64>().is_ok()
                 });
-                
+
                 let mod_name_parts = if let Some(version_idx) = version_start {
                     &parts[..version_idx]
                 } else {
                     &parts[..]
                 };
-                
+
                 // Join the mod name parts and clean up
                 let cleaned = if mod_name_parts.is_empty() {
                     // Fallback: use the whole filename
@@ -183,9 +191,10 @@ impl ModInfo {
                 } else {
                     mod_name_parts.join("_")
                 };
-                
+
                 // Final cleanup: lowercase, replace spaces, remove special chars
-                cleaned.to_lowercase()
+                cleaned
+                    .to_lowercase()
                     .replace([' ', '-'], "_")
                     .chars()
                     .filter(|c| c.is_alphanumeric() || *c == '_')
@@ -234,8 +243,12 @@ impl ModInfo {
     /// Returns the primary mod display name.
     pub fn display_name(&self) -> Option<&str> {
         match &self.loader_metadata {
-            LoaderMetadata::Forge(meta) => meta.mods.first().and_then(|m| m.display_name.as_deref()),
-            LoaderMetadata::Neoforge(meta) => meta.mods.first().and_then(|m| m.display_name.as_deref()),
+            LoaderMetadata::Forge(meta) => {
+                meta.mods.first().and_then(|m| m.display_name.as_deref())
+            }
+            LoaderMetadata::Neoforge(meta) => {
+                meta.mods.first().and_then(|m| m.display_name.as_deref())
+            }
             LoaderMetadata::Unknown => self.manifest.implementation_title(),
         }
     }
@@ -294,17 +307,17 @@ impl ModInfo {
         error: &crate::CoreError,
     ) {
         use std::io::Read;
-        
+
         // Try to read the TOML content
         let toml_content = match archive.by_name(toml_path) {
             Ok(mut file) => {
                 let mut contents = String::new();
                 match file.read_to_string(&mut contents) {
                     Ok(_) => contents,
-                    Err(e) => format!("Failed to read TOML file: {}", e),
+                    Err(e) => format!("Failed to read TOML file: {e}"),
                 }
             }
-            Err(e) => format!("Failed to open TOML file: {}", e),
+            Err(e) => format!("Failed to open TOML file: {e}"),
         };
 
         // Create debug filename from JAR name
@@ -312,10 +325,10 @@ impl ModInfo {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown");
-        
-        let debug_filename = format!("toml_debug_{}_{}.txt", loader_type, jar_name);
+
+        let debug_filename = format!("toml_debug_{loader_type}_{jar_name}.txt");
         let debug_path = std::path::Path::new("./").join(&debug_filename);
-        
+
         // Write debug information
         let debug_content = format!(
             "TOML Parsing Failure Debug Report\n\
@@ -335,7 +348,7 @@ impl ModInfo {
             chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
             toml_content
         );
-        
+
         if let Err(e) = std::fs::write(&debug_path, debug_content) {
             tracing::error!(
                 debug_file = %debug_path.display(),
@@ -350,7 +363,6 @@ impl ModInfo {
             );
         }
     }
-
 }
 
 impl LoaderMetadata {

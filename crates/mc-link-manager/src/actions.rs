@@ -81,6 +81,12 @@ pub struct SyncSummary {
     pub total_mods: usize,
 }
 
+impl Default for SyncPlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SyncPlan {
     /// Creates a new empty sync plan.
     pub fn new() -> Self {
