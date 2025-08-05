@@ -2,9 +2,9 @@ use crate::{ManagerError, MinecraftStructure, Result};
 use futures::future::join_all;
 use mc_link_compat::extract_jar_info;
 use mc_link_config::CONFIG_MANAGER;
-use mc_link_core::{GlobalJarCache, ModInfo, ProgressStage, ProgressUpdate, ServerConnector};
+use mc_link_core::{ModInfo, ProgressStage, ProgressUpdate, ServerConnector};
 use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc}};
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 /// Scanning functionality for discovering and analyzing mods
 impl<'a, C> super::MinecraftManager<'a, C>
@@ -66,9 +66,20 @@ where
         structure: &mut MinecraftStructure,
     ) -> Result<()> {
         let temp_dir = self.create_temp_directory("mc-link-scan-parallel").await?;
-        let downloaded_files = self.download_jars_parallel(jar_files, &temp_dir).await?;
-        let mod_infos = self.analyze_jars_parallel(downloaded_files).await?;
-        self.add_mods_to_structure(structure, mod_infos).await?;
+        
+        // Separate cached and non-cached files
+        let (cached_mods, files_to_download) = self.separate_cached_files(jar_files).await;
+        
+        // Add cached mods directly to structure
+        structure.mods.mods.extend(cached_mods);
+        
+        // Only download and analyze files that aren't cached
+        if !files_to_download.is_empty() {
+            let downloaded_files = self.download_jars_parallel(&files_to_download, &temp_dir).await?;
+            let mod_infos = self.analyze_jars_parallel(downloaded_files).await?;
+            self.add_mods_to_structure(structure, mod_infos).await?;
+        }
+        
         self.cleanup_temp_directory(&temp_dir).await;
         Ok(())
     }
@@ -86,6 +97,47 @@ where
         Ok(temp_dir)
     }
 
+    /// Separates files into cached and non-cached, returning cached mod info and files to download
+    async fn separate_cached_files(&mut self, jar_files: &[PathBuf]) -> (Vec<ModInfo>, Vec<PathBuf>) {
+        let config = &CONFIG_MANAGER.manager;
+        let mut cached_mods = Vec::new();
+        let mut files_to_download = Vec::new();
+        
+        if !config.cache_enabled || self.jar_cache.is_none() {
+            // Cache disabled, download all files
+            return (cached_mods, jar_files.to_vec());
+        }
+        
+        for jar_file in jar_files {
+            let filename = jar_file.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("unknown.jar")
+                .to_string();
+                
+            if let Some(ref mut jar_cache) = self.jar_cache {
+                if let Some(mut cached_mod_info) = jar_cache.get_by_filename(&filename, config.cache_ttl_hours) {
+                    // Update the file path to the current remote path
+                    cached_mod_info.file_path = jar_file.clone();
+                    cached_mods.push(cached_mod_info);
+                    debug!(filename = %filename, "Using cached mod info");
+                    continue;
+                }
+            }
+            
+            // Not in cache, need to download
+            files_to_download.push(jar_file.clone());
+        }
+        
+        
+        info!(
+            cached_count = cached_mods.len(),
+            download_count = files_to_download.len(),
+            "Cache separation complete"
+        );
+        
+        (cached_mods, files_to_download)
+    }
+    
     /// Downloads JAR files in parallel for analysis with progress updates
     #[tracing::instrument(skip(self), fields(jar_count = jar_files.len()))]
     async fn download_jars_parallel(
@@ -222,17 +274,20 @@ where
     /// Analyzes a single JAR file to extract mod metadata, using cache if available
     async fn analyze_single_jar(&mut self, remote_path: &PathBuf, local_path: &PathBuf) -> ModInfo {
         let config = &CONFIG_MANAGER.manager;
+        let filename = remote_path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("unknown.jar")
+            .to_string();
 
-        // Try to use cache if enabled
+        // Try to use cache if enabled (this should rarely hit since we pre-filter in separate_cached_files)
         if config.cache_enabled {
-            if let Ok(hash) = GlobalJarCache::compute_file_hash(local_path) {
-                if let Some(ref mut jar_cache) = self.jar_cache {
-                    if let Some(cached_mod_info) = jar_cache.get(&hash, config.cache_ttl_hours) {
-                        // Update the file path to the current remote path
-                        let mut mod_info = cached_mod_info;
-                        mod_info.file_path = remote_path.clone();
-                        return mod_info;
-                    }
+            if let Some(ref mut jar_cache) = self.jar_cache {
+                if let Some(cached_mod_info) = jar_cache.get_by_filename(&filename, config.cache_ttl_hours) {
+                    // Update the file path to the current remote path
+                    let mut mod_info = cached_mod_info;
+                    mod_info.file_path = remote_path.clone();
+                    debug!(filename = %filename, "Cache hit during analysis (should be rare)");
+                    return mod_info;
                 }
             }
         }
@@ -264,17 +319,11 @@ where
 
         // Store in cache if enabled
         if config.cache_enabled {
-            if let Ok(hash) = GlobalJarCache::compute_file_hash(local_path) {
-                if let Some(ref mut jar_cache) = self.jar_cache {
-                    let file_size = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
-                    let filename = local_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("unknown.jar")
-                        .to_string();
-
-                    let _ = jar_cache.put(hash, filename, file_size, mod_info.clone());
-                }
+            if let Some(ref mut jar_cache) = self.jar_cache {
+                let file_size = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
+                
+                let _ = jar_cache.put_by_filename(filename.clone(), file_size, mod_info.clone());
+                debug!(filename = %filename, "Stored mod info in cache");
             }
         }
 

@@ -168,6 +168,14 @@ pub struct ScanTarget {
     /// Show detailed mod information
     #[arg(short, long)]
     pub detailed: bool,
+    
+    /// Show cache hit/miss statistics
+    #[arg(long)]
+    pub show_cache_stats: bool,
+    
+    /// Ignore cache and force fresh scan
+    #[arg(long)]
+    pub no_cache: bool,
 }
 
 impl ScanTarget {
@@ -188,6 +196,14 @@ pub struct CompareTargets {
     /// Show detailed comparison results
     #[arg(short, long)]
     pub detailed: bool,
+    
+    /// Show cache hit/miss statistics
+    #[arg(long)]
+    pub show_cache_stats: bool,
+    
+    /// Ignore cache and force fresh scan
+    #[arg(long)]
+    pub no_cache: bool,
 }
 
 impl CompareTargets {
@@ -212,6 +228,14 @@ pub struct SyncTargets {
     /// Dry run - show what would be done without executing
     #[arg(long)]
     pub dry_run: bool,
+    
+    /// Show cache hit/miss statistics
+    #[arg(long)]
+    pub show_cache_stats: bool,
+    
+    /// Ignore cache and force fresh scan
+    #[arg(long)]
+    pub no_cache: bool,
 }
 
 impl SyncTargets {

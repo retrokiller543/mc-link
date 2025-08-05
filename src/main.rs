@@ -15,6 +15,13 @@ use std::io;
 use tracing::info;
 use tui::App;
 
+/// Cache configuration overrides from CLI
+#[derive(Default)]
+struct CacheOverrides {
+    pub disabled: bool,
+    pub show_stats: bool,
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Parse CLI arguments
@@ -176,17 +183,25 @@ async fn handle_cli_command(
                     let (progress_reporter, progress_task) =
                         progress::create_cli_progress_reporter();
 
+                    // Set up cache overrides
+                    let cache_overrides = CacheOverrides {
+                        disabled: target.no_cache,
+                        show_stats: target.show_cache_stats,
+                    };
+
+                    // Always set up caching infrastructure so fresh scans can populate cache
                     let mut manager = MinecraftManager::from_config(server_config)
                         .with_caching()?
                         .with_progress_reporter(progress_reporter);
 
-                    let scan_result = manager.scan().await;
+                    let scan_result = manager.scan_with_options(cache_overrides.disabled).await;
                     progress_task.abort();
 
                     match scan_result {
                         Ok(structure) => {
                             println!("✓ Scan complete!");
-                            println!("Found {} mods on server.", structure.mods.mods.len());
+                            let mod_count = structure.mods.mods.len();
+                            println!("Found {} mods on server.", mod_count);
 
                             if target.detailed {
                                 println!("\nMod details:");
@@ -198,6 +213,27 @@ async fn handle_cli_command(
                         }
                         Err(e) => {
                             return Err(format!("Failed to scan server: {e}").into());
+                        }
+                    }
+
+                    // Show cache statistics if requested (after scan completes)
+                    if cache_overrides.show_stats {
+                        if let Some(stats) = manager.cache_stats() {
+                            println!("\n📊 Cache Statistics:");
+                            println!("  Total entries: {}", stats.entry_count);
+                            println!("  Cache size: {} / {}", stats.total_size_formatted(), stats.max_size_formatted());
+                            println!("  Usage: {:.1}%", stats.usage_percentage() * 100.0);
+                            println!("  Session hits: {}", stats.hits);
+                            println!("  Session misses: {}", stats.misses);
+                            
+                            let total_requests = stats.hits + stats.misses;
+                            if total_requests > 0 {
+                                let hit_rate = (stats.hits as f64 / total_requests as f64) * 100.0;
+                                println!("  Hit rate: {:.1}% ({}/{})", hit_rate, stats.hits, total_requests);
+                            }
+                        } else {
+                            println!("\n📊 Cache Statistics:");
+                            println!("  No cache data available (caching disabled)");
                         }
                     }
                 } else {
@@ -223,11 +259,22 @@ async fn handle_cli_command(
 
                 let (progress_reporter, progress_task) = progress::create_cli_progress_reporter();
 
-                let mut source_manager = MinecraftManager::from_config(source_config)
-                    .with_caching()?
-                    .with_progress_reporter(progress_reporter);
-                let mut target_manager =
-                    MinecraftManager::from_config(target_config).with_caching()?;
+                // Set up cache overrides
+                let cache_overrides = CacheOverrides {
+                    disabled: targets.no_cache,
+                    show_stats: targets.show_cache_stats,
+                };
+
+                let mut source_manager = if cache_overrides.disabled {
+                    MinecraftManager::from_config(source_config)
+                } else {
+                    MinecraftManager::from_config(source_config).with_caching()?
+                }.with_progress_reporter(progress_reporter);
+                let mut target_manager = if cache_overrides.disabled {
+                    MinecraftManager::from_config(target_config)
+                } else {
+                    MinecraftManager::from_config(target_config).with_caching()?
+                };
 
                 use mc_link_manager::prelude::CompatConfig;
                 let compat_config = CompatConfig::default();
@@ -289,11 +336,22 @@ async fn handle_cli_command(
 
                 let (progress_reporter, progress_task) = progress::create_cli_progress_reporter();
 
-                let mut source_manager = MinecraftManager::from_config(source_config)
-                    .with_caching()?
-                    .with_progress_reporter(progress_reporter);
-                let mut target_manager =
-                    MinecraftManager::from_config(target_config).with_caching()?;
+                // Set up cache overrides
+                let cache_overrides = CacheOverrides {
+                    disabled: targets.no_cache,
+                    show_stats: targets.show_cache_stats,
+                };
+
+                let mut source_manager = if cache_overrides.disabled {
+                    MinecraftManager::from_config(source_config)
+                } else {
+                    MinecraftManager::from_config(source_config).with_caching()?
+                }.with_progress_reporter(progress_reporter);
+                let mut target_manager = if cache_overrides.disabled {
+                    MinecraftManager::from_config(target_config)
+                } else {
+                    MinecraftManager::from_config(target_config).with_caching()?
+                };
 
                 use mc_link_manager::prelude::CompatConfig;
                 let compat_config = CompatConfig::default();

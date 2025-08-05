@@ -62,6 +62,8 @@ pub struct GlobalJarCache {
     entries: HashMap<String, CachedJarInfo>,
     max_size_bytes: u64,
     current_size_bytes: u64,
+    /// Statistics for current session
+    pub stats: CacheStats,
 }
 
 impl GlobalJarCache {
@@ -78,6 +80,13 @@ impl GlobalJarCache {
             entries: HashMap::new(),
             max_size_bytes: max_size_mb as u64 * 1024 * 1024,
             current_size_bytes: 0,
+            stats: CacheStats {
+                entry_count: 0,
+                total_size_bytes: 0,
+                max_size_bytes: max_size_mb as u64 * 1024 * 1024,
+                hits: 0,
+                misses: 0,
+            },
         };
 
         cache.load_cache_index()?;
@@ -96,6 +105,23 @@ impl GlobalJarCache {
         Ok(format!("{:x}", hasher.finalize()))
     }
 
+    /// Checks if a JAR with the given filename is cached and valid.
+    /// Returns a clone of the ModInfo to avoid borrowing issues.
+    pub fn get_by_filename(&mut self, filename: &str, ttl_hours: u32) -> Option<ModInfo> {
+        // Find entry by filename instead of hash
+        let filename_lower = filename.to_lowercase();
+        let cache_key = self.entries.iter()
+            .find(|(_, entry)| entry.filename.to_lowercase() == filename_lower)
+            .map(|(key, _)| key.clone());
+            
+        if let Some(key) = cache_key {
+            return self.get(&key, ttl_hours);
+        }
+        
+        self.stats.misses += 1;
+        None
+    }
+    
     /// Checks if a JAR with the given hash is cached and valid.
     /// Returns a clone of the ModInfo to avoid borrowing issues.
     pub fn get(&mut self, hash: &str, ttl_hours: u32) -> Option<ModInfo> {
@@ -110,6 +136,7 @@ impl GlobalJarCache {
             // Entry is valid, touch it and return a clone
             if let Some(entry) = self.entries.get_mut(hash) {
                 entry.touch();
+                self.stats.hits += 1;
                 return Some(entry.mod_info.clone());
             }
         } else if self.entries.contains_key(hash) {
@@ -120,9 +147,22 @@ impl GlobalJarCache {
             }
         }
 
+        self.stats.misses += 1;
         None
     }
 
+    /// Adds a new JAR to the cache using filename as key.
+    pub fn put_by_filename(
+        &mut self,
+        filename: String,
+        size: u64,
+        mod_info: ModInfo,
+    ) -> Result<()> {
+        // Use filename as the hash/key
+        let key = filename.to_lowercase();
+        self.put(key, filename, size, mod_info)
+    }
+    
     /// Adds a new JAR to the cache.
     pub fn put(
         &mut self,
@@ -144,6 +184,10 @@ impl GlobalJarCache {
         // Update in-memory state
         self.entries.insert(hash, cached_info);
         self.current_size_bytes += size;
+        
+        // Update stats
+        self.stats.entry_count = self.entries.len();
+        self.stats.total_size_bytes = self.current_size_bytes;
 
         Ok(())
     }
@@ -182,6 +226,8 @@ impl GlobalJarCache {
             entry_count: self.entries.len(),
             total_size_bytes: self.current_size_bytes,
             max_size_bytes: self.max_size_bytes,
+            hits: self.stats.hits,
+            misses: self.stats.misses,
         }
     }
 
@@ -291,6 +337,10 @@ pub struct CacheStats {
     pub entry_count: usize,
     pub total_size_bytes: u64,
     pub max_size_bytes: u64,
+    /// Number of cache hits in current session
+    pub hits: u64,
+    /// Number of cache misses in current session
+    pub misses: u64,
 }
 
 impl CacheStats {

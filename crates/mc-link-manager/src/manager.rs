@@ -26,7 +26,7 @@ where
     /// Whether to enable parallel processing (default: true)
     pub(crate) parallel_enabled: bool,
     /// Global JAR cache for mod metadata
-    pub(crate) jar_cache: Option<GlobalJarCache>,
+    pub jar_cache: Option<GlobalJarCache>,
     /// Server-specific structure cache
     pub(crate) structure_cache: Option<ServerStructureCache>,
     /// Progress reporter for long-running operations
@@ -121,9 +121,13 @@ where
             let cache_dir = CONFIG_MANAGER.cache_dir();
             self.jar_cache = Some(GlobalJarCache::new(cache_dir, config.cache_max_size_mb)?);
 
-            // Set up server-specific structure cache if we have server config
+            // Set up server-specific structure cache if we have server config and don't already have one
             if let Some(server_config) = self.server_config {
-                self.structure_cache = Some(ServerStructureCache::new(server_config.id.clone()));
+                if self.structure_cache.is_none() {
+                    let structure_cache = ServerStructureCache::load(server_config.id.clone(), &CONFIG_MANAGER.cache_dir())
+                        .unwrap_or_else(|_| ServerStructureCache::new(server_config.id.clone()));
+                    self.structure_cache = Some(structure_cache);
+                }
             }
         }
 
@@ -150,6 +154,12 @@ where
     /// Uses caching when available to improve performance.
     #[tracing::instrument(skip(self))]
     pub async fn scan(&mut self) -> Result<&MinecraftStructure> {
+        self.scan_with_options(false).await
+    }
+
+    /// Scans with cache override options.
+    #[tracing::instrument(skip(self))]
+    pub async fn scan_with_options(&mut self, ignore_cache: bool) -> Result<&MinecraftStructure> {
         use tracing::info;
 
         self.report_progress(ProgressUpdate::new(ProgressStage::Connecting, 0, 100));
@@ -167,16 +177,49 @@ where
 
         // Check if we can use cached structure
         let config = &CONFIG_MANAGER.manager;
-        let use_cache = if let Some(ref structure_cache) = self.structure_cache {
+        let use_cache = if ignore_cache {
+            false
+        } else if let Some(ref structure_cache) = self.structure_cache {
             config.cache_enabled && !structure_cache.is_expired(config.cache_ttl_hours)
         } else {
             false
         };
+        
 
         if use_cache {
-            // For now, we still perform a fresh scan since structure cache
-            // doesn't store the full MinecraftStructure yet
-            debug!("Structure cache available but performing fresh scan for completeness");
+            info!("Using cached server structure");
+            self.report_progress(ProgressUpdate::with_message(
+                ProgressStage::Completed,
+                100,
+                100,
+                "Using cached structure".to_string(),
+            ));
+            
+            // Load structure from cache - for now create a basic structure
+            // In the future, we could store the full MinecraftStructure in cache
+            let mut structure = MinecraftStructure::new(PathBuf::from("."));
+            
+            // Mark directories as existing based on cache
+            if let Some(ref cache) = self.structure_cache {
+                structure.mods.exists = cache.directory_structure.get("mods").copied().unwrap_or(false);
+                structure.config.exists = cache.directory_structure.get("config").copied().unwrap_or(false);
+                structure.resourcepacks.exists = cache.directory_structure.get("resourcepacks").copied().unwrap_or(false);
+                structure.shaderpacks.exists = cache.directory_structure.get("shaderpacks").copied().unwrap_or(false);
+                
+                // Try to load mod info from JAR cache for each cached filename
+                if let Some(ref mut jar_cache) = self.jar_cache {
+                    for filename in &cache.jar_hashes {
+                        if let Some(mod_info) = jar_cache.get_by_filename(filename, config.cache_ttl_hours) {
+                            structure.mods.mods.push(mod_info);
+                        }
+                    }
+                }
+                
+                info!("Loaded {} mods from cache", structure.mods.mods.len());
+            }
+            
+            self.structure = Some(structure);
+            return Ok(self.structure.as_ref().unwrap());
         }
 
         let mut structure = MinecraftStructure::new(PathBuf::from("."));
@@ -224,7 +267,11 @@ where
                 .mods
                 .mods
                 .iter()
-                .filter_map(|mod_info| GlobalJarCache::compute_file_hash(&mod_info.file_path).ok())
+                .filter_map(|mod_info| {
+                    mod_info.file_path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|s| s.to_lowercase())
+                })
                 .collect();
 
             let mut directory_structure = HashMap::new();
@@ -247,6 +294,20 @@ where
             if let Err(e) = jar_cache.save_cache_index() {
                 debug!("Failed to save JAR cache index: {}", e);
             }
+        }
+
+        // Log final cache statistics if enabled
+        if let Some(ref jar_cache) = self.jar_cache {
+            let stats = &jar_cache.stats;
+            info!(
+                final_cache_hits = stats.hits,
+                final_cache_misses = stats.misses,
+                final_hit_rate = if stats.hits + stats.misses > 0 {
+                    (stats.hits as f64 / (stats.hits + stats.misses) as f64) * 100.0
+                } else { 0.0 },
+                total_mods_found = structure.mods.mods.len(),
+                "Final scan statistics"
+            );
         }
 
         self.report_progress(ProgressUpdate::new(ProgressStage::Completed, 100, 100));
@@ -508,6 +569,11 @@ where
     /// Returns a reference to the cached structure, if available.
     pub fn structure(&self) -> Option<&MinecraftStructure> {
         self.structure.as_ref()
+    }
+
+    /// Returns cache statistics if JAR cache is available.
+    pub fn cache_stats(&self) -> Option<mc_link_core::CacheStats> {
+        self.jar_cache.as_ref().map(|cache| cache.stats())
     }
 
     /// Forces a fresh scan, ignoring any cached structure.
