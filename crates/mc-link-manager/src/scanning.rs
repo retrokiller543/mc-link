@@ -12,12 +12,10 @@ use std::{
     },
 };
 use tracing::{debug, info, trace, warn};
-use mc_link_core::traits::server::ServerConnector;
+use mc_link_core::prelude::{ConnectedModSource, AsFileBasedModSource, FileBasedModSource};
 
 /// Scanning functionality for discovering and analyzing mods
-impl<'a, C> super::MinecraftManager<'a, C>
-where
-    C: ServerConnector + Send + Sync + 'static,
+impl<'a> super::MinecraftManager<'a>
 {
     /// Scans the mods directory using the appropriate strategy (parallel/sequential)
     #[tracing::instrument(skip(self, structure), fields(parallel = self.parallel_enabled))]
@@ -32,12 +30,19 @@ where
         ));
 
         // Check if mods directory exists
-        let mod_files = self.connector.list_files(mods_path).await?;
+        let mod_files = if let Some(file_source) = self.connector.as_file_based() {
+            file_source.list_files(mods_path).await?
+        } else {
+            return Err(ManagerError::UpdateFailed {
+                action: "List mod files".to_string(),
+                reason: "Connector does not support file operations".to_string(),
+            });
+        };
         structure.mods.exists = !mod_files.is_empty();
 
         if !structure.mods.exists {
             return Ok(());
-        }
+}
 
         // Filter for JAR files
         let jar_files: Vec<_> = mod_files
@@ -181,19 +186,30 @@ where
                 let progress_reporter = Arc::clone(&reporter);
 
                 async move {
-                    let result = match connector
-                        .download_file(&jar_file, &local_jar_path, None)
-                        .await
-                    {
-                        Ok(_) => {
-                            trace!(file_path = %jar_file.display(), "Downloaded JAR");
-                            Some((jar_file, local_jar_path))
+                    let result = match connector.as_file_based() {
+                        Some(file_source) => {
+                            match file_source
+                                .download_file(&jar_file, &local_jar_path, None)
+                                .await
+                            {
+                                Ok(_) => {
+                                    trace!(file_path = %jar_file.display(), "Downloaded JAR");
+                                    Some((jar_file, local_jar_path))
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        file_path = %jar_file.display(),
+                                        error = %e,
+                                        "Failed to download JAR file"
+                                    );
+                                    None
+                                }
+                            }
                         }
-                        Err(e) => {
+                        None => {
                             warn!(
                                 file_path = %jar_file.display(),
-                                error = %e,
-                                "Failed to download JAR file"
+                                "Connector does not support file operations"
                             );
                             None
                         }
@@ -374,10 +390,18 @@ where
             // Download JAR file to temp directory
             let local_jar_path = temp_dir.join(jar_file.file_name().unwrap_or_default());
 
-            match self
-                .connector
-                .download_file(jar_file, &local_jar_path, None)
-                .await
+            let download_result = if let Some(file_source) = self.connector.as_file_based() {
+                file_source
+                    .download_file(jar_file, &local_jar_path, None)
+                    .await
+            } else {
+                return Err(ManagerError::UpdateFailed {
+                    action: "Download JAR file".to_string(),
+                    reason: "Connector does not support file operations".to_string(),
+                });
+            };
+
+            match download_result
             {
                 Ok(_) => {
                     // Extract JAR info from downloaded file

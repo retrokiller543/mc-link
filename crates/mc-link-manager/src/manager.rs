@@ -1,26 +1,24 @@
 use crate::{ManagerError, MinecraftStructure, Result, SyncAction, SyncPlan, SyncTarget};
 use mc_link_compat::{check_compatibility, CompatConfig};
 use mc_link_config::{ConnectionType, ServerConfig, CONFIG_MANAGER};
-use mc_link_connector::{Connector, FtpConnector, LocalConnector};
+use mc_link_connector::{to_source, FtpConnector, LocalConnector};
 use mc_link_core::{
     GlobalJarCache, ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate,
     ServerStructureCache,
 };
 use std::{collections::HashMap, path::PathBuf};
 use tracing::{debug, info};
-use mc_link_core::traits::server::ServerConnector;
+use mc_link_core::prelude::{ModSource, ConnectedModSource, AsFileBasedModSource};
 
 /// High-level manager for Minecraft server instances.
 ///
 /// Wraps a connector and provides operations for scanning, comparing,
 /// and synchronizing Minecraft server files and configurations.
 #[allow(dead_code)]
-pub struct MinecraftManager<'a, C>
-where
-    C: ServerConnector,
+pub struct MinecraftManager<'a>
 {
-    /// The underlying connector for server communication
-    pub(crate) connector: C,
+    /// The underlying connected connector for server communication
+    pub(crate) connector: Box<dyn ConnectedModSource>,
     server_config: Option<&'a ServerConfig>,
     /// Cached server structure (None = not scanned yet)
     structure: Option<MinecraftStructure>,
@@ -34,29 +32,24 @@ where
     pub(crate) progress_reporter: Option<ProgressReporter>,
 }
 
-impl<'a> MinecraftManager<'a, Connector> {
+impl<'a> MinecraftManager<'a> {
     /// Creates a Minecraft manager from a server configuration.
     ///
     /// The instance will use the appropriate connector based on the
-    /// `ConnectionType` specified in the configuration. This will introduce a slight overhead
-    /// as the configuration must be parsed to determine during runtime.
-    pub fn from_config(server_config: &'a ServerConfig) -> Self {
-        let connector: Connector = match &server_config.connection {
-            ConnectionType::Local(config) => LocalConnector::new(config).into(),
-            ConnectionType::Ftp(config) => FtpConnector::new(config).into(),
-            t => panic!("Unsupported connection type: `{}`.", t.type_name()),
-        };
+    /// `ConnectionType` specified in the configuration and connects immediately.
+    pub async fn from_config(server_config: &'a ServerConfig) -> Result<Self> {
+        let disconnected_connector = to_source(&server_config.connection);
+        let connector = disconnected_connector.connect().await?;
 
         debug!(
-            connection_type = connector.connection_type(),
-            "Created MinecraftManager from config"
+            "Created and connected MinecraftManager from config"
         );
 
         let structure_cache =
             ServerStructureCache::load(server_config.id.clone(), &CONFIG_MANAGER.cache_dir())
                 .unwrap_or_else(|_| ServerStructureCache::new(server_config.id.clone()));
 
-        Self {
+        Ok(Self {
             connector,
             server_config: Some(server_config),
             structure: None,
@@ -64,53 +57,41 @@ impl<'a> MinecraftManager<'a, Connector> {
             jar_cache: None,
             structure_cache: Some(structure_cache),
             progress_reporter: None,
-        }
+        })
     }
 }
 
-impl<'a, C> MinecraftManager<'a, C>
-where
-    C: ServerConnector + Send + Sync + 'static,
-{
-    /// Creates a new Minecraft manager with the given connector.
+impl<'a> MinecraftManager<'a> {
+    /// Creates a new Minecraft manager with the given disconnected connector and connects immediately.
     ///
     /// # Arguments
     ///
     /// * `connector` - The server connector to use for operations
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// use mc_link_manager::MinecraftManager;
-    /// use mc_link_connector::LocalConnector;
-    /// use std::path::PathBuf;
-    ///
-    /// let connector = LocalConnector::new(PathBuf::from("/opt/minecraft/server"));
-    /// let manager = MinecraftManager::new(connector);
-    /// ```
-    pub fn new(connector: C) -> Self {
-        Self {
-            connector,
+    pub async fn new(connector: Box<dyn ModSource>) -> Result<Self> {
+        let connected_connector = connector.connect().await?;
+        Ok(Self {
+            connector: connected_connector,
             server_config: None,
             structure: None,
             parallel_enabled: true,
             jar_cache: None,
             structure_cache: None,
             progress_reporter: None,
-        }
+        })
     }
 
     /// Creates a manager with parallel processing disabled.
-    pub fn new_sequential(connector: C) -> Self {
-        Self {
-            connector,
+    pub async fn new_sequential(connector: Box<dyn ModSource>) -> Result<Self> {
+        let connected_connector = connector.connect().await?;
+        Ok(Self {
+            connector: connected_connector,
             server_config: None,
             structure: None,
             parallel_enabled: false,
             jar_cache: None,
             structure_cache: None,
             progress_reporter: None,
-        }
+        })
     }
 
     /// Sets up caching for this manager using the global configuration.
@@ -166,18 +147,10 @@ where
     pub async fn scan_with_options(&mut self, ignore_cache: bool) -> Result<&MinecraftStructure> {
         use tracing::info;
 
-        self.report_progress(ProgressUpdate::new(ProgressStage::Connecting, 0, 100));
-
-        // Ensure we're connected
-        if !self.connector.is_connected().await {
-            debug!("Not connected, attempting to connect...");
-            self.connector.connect().await?;
-        }
-
         self.report_progress(ProgressUpdate::new(ProgressStage::CheckingCache, 10, 100));
 
-        // Get server info to determine root structure
-        let _server_info = self.connector.get_server_info().await?;
+        // Get source info to determine root structure
+        let _source_info = self.connector.get_source_info().await?;
 
         // Check if we can use cached structure
         let config = &CONFIG_MANAGER.manager;
@@ -354,13 +327,11 @@ where
     /// # Returns
     ///
     /// A `SyncPlan` containing actions to synchronize `other` to match `self`.
-    pub async fn compare_with<'b, D>(
+    pub async fn compare_with<'b>(
         &mut self,
-        other: &mut MinecraftManager<'b, D>,
+        other: &mut MinecraftManager<'b>,
         compat_config: &CompatConfig,
     ) -> Result<SyncPlan>
-    where
-        D: ServerConnector + Send + Sync + 'static,
     {
         // Ensure both managers have scanned their structures
         let self_structure = match self.structure {
@@ -492,9 +463,6 @@ where
         plan: &SyncPlan,
         _progress: Option<ProgressCallback>,
     ) -> Result<()> {
-        if !self.connector.is_connected().await {
-            self.connector.connect().await?;
-        }
 
         for action in &plan.actions {
             match action {
@@ -510,20 +478,30 @@ where
                             .unwrap_or_default(),
                     );
 
-                    self.connector
-                        .upload_file(
-                            mod_info.file_path().unwrap_or(&std::path::PathBuf::new()),
-                            &remote_path,
-                            None, // Progress callbacks not supported for individual file operations yet
-                        )
-                        .await
-                        .map_err(|e| ManagerError::UpdateFailed {
+                    if let Some(file_source) = self.connector.as_file_based() {
+                        file_source
+                            .upload_file(
+                                mod_info.file_path().unwrap_or(&std::path::PathBuf::new()),
+                                &remote_path,
+                                None, // Progress callbacks not supported for individual file operations yet
+                            )
+                            .await
+                            .map_err(|e| ManagerError::UpdateFailed {
+                                action: format!(
+                                    "Add mod {}",
+                                    mod_info.display_name().unwrap_or("unknown")
+                                ),
+                                reason: e.to_string(),
+                            })?;
+                    } else {
+                        return Err(ManagerError::UpdateFailed {
                             action: format!(
                                 "Add mod {}",
                                 mod_info.display_name().unwrap_or("unknown")
                             ),
-                            reason: e.to_string(),
-                        })?;
+                            reason: "Connector does not support file operations".to_string(),
+                        });
+                    }
                 }
 
                 SyncAction::RemoveMod {
@@ -539,16 +517,26 @@ where
                             .unwrap_or_default(),
                     );
 
-                    self.connector
-                        .delete_file(&remote_path)
-                        .await
-                        .map_err(|e| ManagerError::UpdateFailed {
+                    if let Some(file_source) = self.connector.as_file_based() {
+                        file_source
+                            .delete_file(&remote_path)
+                            .await
+                            .map_err(|e| ManagerError::UpdateFailed {
+                                action: format!(
+                                    "Remove mod {}",
+                                    mod_info.display_name().unwrap_or("unknown")
+                                ),
+                                reason: e.to_string(),
+                            })?;
+                    } else {
+                        return Err(ManagerError::UpdateFailed {
                             action: format!(
                                 "Remove mod {}",
                                 mod_info.display_name().unwrap_or("unknown")
                             ),
-                            reason: e.to_string(),
-                        })?;
+                            reason: "Connector does not support file operations".to_string(),
+                        });
+                    }
                 }
 
                 SyncAction::UpdateMod {
@@ -557,28 +545,35 @@ where
                     current_path,
                     ..
                 } => {
-                    // Replace the mod file
-                    let remote_path =
-                        PathBuf::from("mods").join(current_path.file_name().unwrap_or_default());
+                    if let Some(file_source) = self.connector.as_file_based() {
+                        // Replace the mod file
+                        let remote_path =
+                            PathBuf::from("mods").join(current_path.file_name().unwrap_or_default());
 
-                    // Delete old version
-                    let _ = self.connector.delete_file(&remote_path).await;
+                        // Delete old version
+                        let _ = file_source.delete_file(&remote_path).await;
 
-                    // Upload new version
-                    let new_remote_path =
-                        PathBuf::from("mods").join(new_path.file_name().unwrap_or_default());
+                        // Upload new version
+                        let new_remote_path =
+                            PathBuf::from("mods").join(new_path.file_name().unwrap_or_default());
 
-                    self.connector
-                        .upload_file(
-                            new_path,
-                            &new_remote_path,
-                            None, // Progress callbacks not supported for individual file operations yet
-                        )
-                        .await
-                        .map_err(|e| ManagerError::UpdateFailed {
+                        file_source
+                            .upload_file(
+                                new_path,
+                                &new_remote_path,
+                                None, // Progress callbacks not supported for individual file operations yet
+                            )
+                            .await
+                            .map_err(|e| ManagerError::UpdateFailed {
+                                action: format!("Update mod {mod_id}"),
+                                reason: e.to_string(),
+                            })?;
+                    } else {
+                        return Err(ManagerError::UpdateFailed {
                             action: format!("Update mod {mod_id}"),
-                            reason: e.to_string(),
-                        })?;
+                            reason: "Connector does not support file operations".to_string(),
+                        });
+                    }
                 }
 
                 SyncAction::KeepAsIs { .. } => {
@@ -625,14 +620,17 @@ where
     }
 
     async fn check_directory_exists(&self, path: &std::path::Path) -> Result<bool> {
-        let files = self.connector.list_files(path).await;
-        Ok(files.is_ok())
+        if let Some(file_source) = self.connector.as_file_based() {
+            let files = file_source.list_files(path).await;
+            Ok(files.is_ok())
+        } else {
+            // For non-file-based connectors, assume directories don't exist
+            Ok(false)
+        }
     }
 }
 
-impl<'a, C> std::fmt::Debug for MinecraftManager<'a, C>
-where
-    C: ServerConnector,
+impl<'a> std::fmt::Debug for MinecraftManager<'a>
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MinecraftManager")

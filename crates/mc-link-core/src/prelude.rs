@@ -10,6 +10,6 @@ pub use crate::progress::{ProgressAware, ProgressReporter, ProgressStage, Progre
 pub use crate::server::{ProgressCallback, ServerInfo, ServerStatus};
 pub use crate::traits::{
     ConnectionState, Connected, Disconnected,
-    ModSource, ConnectedModSource, FileBasedModSource, SourceInfo,
+    ModSource, ConnectedModSource, FileBasedModSource, AsFileBasedModSource, SourceInfo,
     MinecraftAddon, Mods
 };

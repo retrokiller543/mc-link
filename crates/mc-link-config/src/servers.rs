@@ -1,5 +1,3 @@
-//! Server configuration definitions and management.
-
 use crate::error::{ConfigError, Result};
 use crate::{config_accessors, config_enum, config_struct};
 use std::collections::HashMap;

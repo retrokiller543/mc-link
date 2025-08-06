@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::future::Future;
 
 /// Trait defining different types of Minecraft addons (mods, resourcepacks, datapacks, etc.)
@@ -11,6 +11,11 @@ pub trait MinecraftAddon: Send + Sync + 'static {
     
     /// File extensions this addon type supports
     const EXTENSIONS: &'static [&'static str];
+    
+    /// Returns the relative path as a static string slice.
+    fn relative_path() -> &'static str {
+        Self::RELATIVE_PATH
+    }
     
     /// Scan a file to extract addon information
     fn scan_file(file_path: &Path) -> impl Future<Output = crate::Result<Self::Info>> + Send;

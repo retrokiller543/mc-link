@@ -1,6 +1,6 @@
 //! High-level Minecraft server management with connector abstraction.
 //!
-//! This crate provides a `MinecraftManager` that wraps server connectors and
+//! This crate provides a `MinecraftManager` that wraps mod sources and
 //! handles comparison, synchronization, and management of Minecraft server files.
 
 #![cfg_attr(not(debug_assertions), forbid(missing_docs))]

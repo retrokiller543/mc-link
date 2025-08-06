@@ -12,6 +12,7 @@ use crossterm::{
 use mc_link_config::{CONFIG_MANAGER, ConfigManager};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io;
+use futures_util::{FutureExt, TryFutureExt};
 use tracing::info;
 use tui::App;
 
@@ -190,9 +191,7 @@ async fn handle_cli_command(
                     };
 
                     // Always set up caching infrastructure so fresh scans can populate cache
-                    let mut manager = MinecraftManager::from_config(server_config)
-                        .with_caching()?
-                        .with_progress_reporter(progress_reporter);
+                    let mut manager = MinecraftManager::from_config(server_config).and_then(async |manager| Ok(manager.with_caching()?.with_progress_reporter(progress_reporter))).await?;
 
                     let scan_result = manager.scan_with_options(cache_overrides.disabled).await;
                     progress_task.abort();
@@ -281,15 +280,15 @@ async fn handle_cli_command(
                 };
 
                 let mut source_manager = if cache_overrides.disabled {
-                    MinecraftManager::from_config(source_config)
+                    MinecraftManager::from_config(source_config).await?
                 } else {
-                    MinecraftManager::from_config(source_config).with_caching()?
+                    MinecraftManager::from_config(source_config).and_then(async |manager| Ok(manager.with_caching()?)).await?
                 }
                 .with_progress_reporter(progress_reporter);
                 let mut target_manager = if cache_overrides.disabled {
-                    MinecraftManager::from_config(target_config)
+                    MinecraftManager::from_config(target_config).await?
                 } else {
-                    MinecraftManager::from_config(target_config).with_caching()?
+                    MinecraftManager::from_config(target_config).and_then(async |manager| Ok(manager.with_caching()?)).await?
                 };
 
                 use mc_link_manager::prelude::CompatConfig;
@@ -359,15 +358,15 @@ async fn handle_cli_command(
                 };
 
                 let mut source_manager = if cache_overrides.disabled {
-                    MinecraftManager::from_config(source_config)
+                    MinecraftManager::from_config(source_config).await?
                 } else {
-                    MinecraftManager::from_config(source_config).with_caching()?
+                    MinecraftManager::from_config(source_config).and_then(async |manager| Ok(manager.with_caching()?)).await?
                 }
-                .with_progress_reporter(progress_reporter);
+                    .with_progress_reporter(progress_reporter);
                 let mut target_manager = if cache_overrides.disabled {
-                    MinecraftManager::from_config(target_config)
+                    MinecraftManager::from_config(target_config).await?
                 } else {
-                    MinecraftManager::from_config(target_config).with_caching()?
+                    MinecraftManager::from_config(target_config).and_then(async |manager| Ok(manager.with_caching()?)).await?
                 };
 
                 use mc_link_manager::prelude::CompatConfig;

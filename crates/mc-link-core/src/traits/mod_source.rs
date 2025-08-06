@@ -1,68 +1,70 @@
 use std::path::{Path, PathBuf};
-use std::future::Future;
-use crate::{ProgressCallback, ServerInfo, ModInfo};
-use super::connection_state::{ConnectionState, Disconnected, Connected};
+use crate::{ProgressCallback, Result, ServerInfo};
+use async_trait::async_trait;
+
+/// Trait to allow dynamic checking for file-based capabilities.
+pub trait AsFileBasedModSource {
+    /// Returns `Some(&dyn FileBasedModSource)` if the underlying source is file-based.
+    fn as_file_based(self: &Box<Self>) -> Option<&dyn FileBasedModSource>;
+}
+
 
 /// Core trait for any source of mod information (servers, APIs, local files)
-///
-/// This trait unifies access to mod information from different sources:
-/// - Traditional servers (FTP, local, SSH)
-/// - API sources (CurseForge, Modrinth modpacks)
-/// - Local modpack files (manifest files, zip files)
-pub trait ModSource<S: ConnectionState = Disconnected>: Send + Sync {
-    /// The type this becomes when connected
-    type Connected: ModSource<Connected>;
-    /// The type this becomes when disconnected  
-    type Disconnected: ModSource<Disconnected>;
-
+/// This represents a disconnected source.
+#[async_trait]
+pub trait ModSource: Send + Sync {
     /// Connect to the source
-    fn connect(self) -> impl Future<Output = crate::Result<Self::Connected>> + Send;
+    async fn connect(self: Box<Self>) -> Result<Box<dyn ConnectedModSource>>;
 }
 
 /// Operations available on connected mod sources
-pub trait ConnectedModSource: ModSource<Connected> {
+#[async_trait]
+pub trait ConnectedModSource: Send + Sync {
     /// Disconnect from the source
-    fn disconnect(self) -> impl Future<Output = crate::Result<Self::Disconnected>> + Send;
+    async fn disconnect(self: Box<Self>) -> Result<Box<dyn ModSource>>;
 
     /// Check if currently connected
-    fn is_connected(&self) -> impl Future<Output = bool> + Send;
+    async fn is_connected(&self) -> bool;
 
     /// Get information about this mod source
-    fn get_source_info(&self) -> impl Future<Output = crate::Result<SourceInfo>> + Send;
-
-    /// List files in an addon directory (e.g., mods, resourcepacks)
-    fn list_addon_files<T: super::minecraft_addon::MinecraftAddon>(&self) -> impl Future<Output = crate::Result<Vec<PathBuf>>> + Send;
+    async fn get_source_info(&self) -> Result<SourceInfo>;
+    
+    /// Try to get file-based operations if this source supports them
+    fn as_file_based(&self) -> Option<&dyn FileBasedModSource>;
 }
 
+pub trait ConnectedModSourceExt: ConnectedModSource {}
+
 /// Operations available on file-based mod sources (traditional servers)
-pub trait FileBasedModSource: ConnectedModSource {
+#[async_trait]
+pub trait FileBasedModSource {
     /// Upload a file to the source
-    fn upload_file(
+    async fn upload_file(
         &self,
         local_path: &Path,
         remote_path: &Path,
         progress: Option<ProgressCallback>,
-    ) -> impl Future<Output = crate::Result<()>> + Send;
+    ) -> Result<()>;
 
     /// Download a file from the source
-    fn download_file(
+    async fn download_file(
         &self,
         remote_path: &Path,
         local_path: &Path,
         progress: Option<ProgressCallback>,
-    ) -> impl Future<Output = crate::Result<()>> + Send;
+    ) -> Result<()>;
 
     /// List files in a directory
-    fn list_files(&self, remote_path: &Path) -> impl Future<Output = crate::Result<Vec<PathBuf>>> + Send;
+    async fn list_files(&self, remote_path: &Path) -> Result<Vec<PathBuf>>;
 
     /// Delete a file
-    fn delete_file(&self, remote_path: &Path) -> impl Future<Output = crate::Result<()>> + Send;
+    async fn delete_file(&self, remote_path: &Path) -> Result<()>;
 
     /// Create a directory
-    fn create_directory(&self, remote_path: &Path) -> impl Future<Output = crate::Result<()>> + Send;
+    async fn create_directory(&self, remote_path: &Path) -> Result<()>;
 
     /// Execute a command (if supported)
-    fn execute_command(&self, command: &str) -> impl Future<Output = crate::Result<String>> + Send;
+    async fn execute_command(&self, command: &str) -> Result<String>;
 }
 
 /// Information about a mod source
