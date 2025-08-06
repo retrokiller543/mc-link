@@ -146,6 +146,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 /// Creates a simple CLI progress reporter for backwards compatibility
+#[allow(dead_code)]
 pub fn create_simple_cli_progress_reporter() -> ProgressReporter {
     let pb = Arc::new(Mutex::new(None::<ProgressBar>));
 
@@ -171,6 +172,7 @@ pub fn create_simple_cli_progress_reporter() -> ProgressReporter {
 }
 
 /// Creates a simple spinner for indeterminate progress.
+#[allow(dead_code)]
 pub fn create_cli_spinner(message: &str) -> ProgressBar {
     let pb = ProgressBar::new_spinner();
     pb.set_style(

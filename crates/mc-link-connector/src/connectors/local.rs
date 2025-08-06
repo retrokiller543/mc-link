@@ -5,7 +5,7 @@ use mc_link_core::{
     ServerStatus,
 };
 use mc_link_core::prelude::{
-    AsFileBasedModSource, ConnectedModSource, FileBasedModSource, ModSource, SourceInfo,
+    ConnectedModSource, FileBasedModSource, ModSource, SourceInfo,
     ConnectionState, Connected, Disconnected,
 };
 use std::collections::HashMap;

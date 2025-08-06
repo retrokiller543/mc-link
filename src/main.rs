@@ -12,7 +12,7 @@ use crossterm::{
 use mc_link_config::{CONFIG_MANAGER, ConfigManager};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io;
-use futures_util::{FutureExt, TryFutureExt};
+use futures_util::{TryFutureExt};
 use tracing::info;
 use tui::App;
 

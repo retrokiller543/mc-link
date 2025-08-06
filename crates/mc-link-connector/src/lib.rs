@@ -9,6 +9,3 @@ pub mod connectors;
 pub mod prelude;
 
 pub use connectors::*;
-
-use mc_link_core::prelude::ModSource;
-use serde::{Deserialize, Serialize};

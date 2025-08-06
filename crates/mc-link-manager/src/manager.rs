@@ -1,14 +1,14 @@
 use crate::{ManagerError, MinecraftStructure, Result, SyncAction, SyncPlan, SyncTarget};
 use mc_link_compat::{check_compatibility, CompatConfig};
-use mc_link_config::{ConnectionType, ServerConfig, CONFIG_MANAGER};
-use mc_link_connector::{to_source, FtpConnector, LocalConnector};
+use mc_link_config::{ServerConfig, CONFIG_MANAGER};
+use mc_link_connector::to_source;
 use mc_link_core::{
     GlobalJarCache, ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate,
     ServerStructureCache,
 };
 use std::{collections::HashMap, path::PathBuf};
 use tracing::{debug, info};
-use mc_link_core::prelude::{ModSource, ConnectedModSource, AsFileBasedModSource};
+use mc_link_core::prelude::{ModSource, ConnectedModSource};
 
 /// High-level manager for Minecraft server instances.
 ///
@@ -157,7 +157,9 @@ impl<'a> MinecraftManager<'a> {
         let use_cache = if ignore_cache {
             false
         } else if let Some(ref structure_cache) = self.structure_cache {
-            config.cache_enabled && !structure_cache.is_expired(config.cache_ttl_hours)
+            config.cache_enabled 
+                && !structure_cache.is_expired(config.cache_ttl_hours)
+                && !structure_cache.jar_hashes.is_empty() // Don't use cache if it's empty
         } else {
             false
         };
@@ -222,7 +224,7 @@ impl<'a> MinecraftManager<'a> {
 
         // Scan mods directory
         info!("Starting mod directory scan...");
-        self.scan_mods_directory(&mut structure).await?;
+        self.scan_mods_directory(&mut structure, ignore_cache).await?;
 
         self.report_progress(ProgressUpdate::new(ProgressStage::Analyzing, 80, 100));
 
@@ -255,8 +257,8 @@ impl<'a> MinecraftManager<'a> {
 
         self.report_progress(ProgressUpdate::new(ProgressStage::UpdatingCache, 95, 100));
 
-        // Update structure cache with new data
-        if let Some(ref mut structure_cache) = self.structure_cache {
+        // Update structure cache with new data (unless cache is disabled for this run)
+        if !ignore_cache && let Some(ref mut structure_cache) = self.structure_cache {
             let jar_hashes: Vec<String> = structure
                 .mods
                 .mods
@@ -285,8 +287,9 @@ impl<'a> MinecraftManager<'a> {
             }
         }
 
-        // Save JAR cache if it exists
-        if let Some(ref jar_cache) = self.jar_cache
+        // Save JAR cache if it exists (unless cache is disabled for this run)
+        if !ignore_cache
+            && let Some(ref jar_cache) = self.jar_cache
             && let Err(e) = jar_cache.save_cache_index()
         {
             debug!("Failed to save JAR cache index: {}", e);
