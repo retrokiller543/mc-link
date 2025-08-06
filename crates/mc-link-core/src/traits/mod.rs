@@ -6,7 +6,7 @@ pub mod mod_source;
 pub use connection_state::{ConnectionState, Connected, Disconnected};
 pub use extract_jar::ExtractJar;
 pub use minecraft_addon::{MinecraftAddon, Mods};
-pub use mod_source::{AsFileBasedModSource, ConnectedModSource, FileBasedModSource, ModSource, SourceInfo};
+pub use mod_source::*;
 use std::path::{Path, PathBuf};
 
 pub trait PathExt {

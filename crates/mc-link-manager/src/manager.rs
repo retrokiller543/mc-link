@@ -411,7 +411,7 @@ impl<'a> MinecraftManager<'a> {
             plan.add_action(SyncAction::RemoveMod {
                 mod_id: extra_mod.display_name().unwrap_or("unknown").to_string(), // Use the mod name as ID
                 mod_info: extra_mod.clone(),
-                target: SyncTarget::Server,
+                target: SyncTarget::Client,
             });
         }
 

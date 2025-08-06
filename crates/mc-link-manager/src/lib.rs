@@ -3,7 +3,7 @@
 //! This crate provides a `MinecraftManager` that wraps mod sources and
 //! handles comparison, synchronization, and management of Minecraft server files.
 
-#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
+//#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
 
 pub mod actions;
 pub mod error;

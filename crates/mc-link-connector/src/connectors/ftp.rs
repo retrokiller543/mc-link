@@ -14,6 +14,7 @@ use suppaftp::list::File;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use tracing::debug;
+use mc_link_core::traits::mod_source::ApiBasedModSource;
 
 /// FTP connector for managing Minecraft servers over FTP protocol.
 pub struct FtpConnector<S: ConnectionState = Disconnected> {
@@ -136,6 +137,10 @@ impl ConnectedModSource for FtpConnector<Connected> {
 
     fn as_file_based(&self) -> Option<&dyn FileBasedModSource> {
         Some(self)
+    }
+
+    fn as_api_based(&self) -> Option<&dyn ApiBasedModSource> {
+        None
     }
 }
 

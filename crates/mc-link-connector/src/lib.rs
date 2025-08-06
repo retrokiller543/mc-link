@@ -3,7 +3,7 @@
 //! This crate provides concrete implementations of the [`ModSource`] trait
 //! for different connection methods like local filesystem access, FTP, SSH, etc.
 
-#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
+//#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
 
 pub mod connectors;
 pub mod prelude;

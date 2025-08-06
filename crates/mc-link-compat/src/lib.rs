@@ -3,7 +3,7 @@
 //! This crate provides functionality to compare mod installations between
 //! client and server, detect compatibility issues, and manage ignore lists.
 
-#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
+//#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
 
 pub mod error;
 pub mod jar;

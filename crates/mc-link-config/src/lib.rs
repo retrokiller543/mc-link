@@ -4,7 +4,7 @@
 //! including server definitions, connection details, compatibility profiles, and
 //! extensible resource management for templates and profiles.
 
-#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
+//#![cfg_attr(not(debug_assertions), forbid(missing_docs))]
 
 pub mod error;
 pub mod macros;

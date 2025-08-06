@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::warn;
+use mc_link_core::traits::mod_source::ApiBasedModSource;
 
 /// Connector for managing Minecraft servers on the local filesystem.
 pub struct LocalConnector<S: ConnectionState = Disconnected> {
@@ -162,6 +163,10 @@ impl ConnectedModSource for LocalConnector<Connected> {
     
     fn as_file_based(&self) -> Option<&dyn FileBasedModSource> {
         Some(self)
+    }
+
+    fn as_api_based(&self) -> Option<&dyn ApiBasedModSource> {
+        None
     }
 }
 

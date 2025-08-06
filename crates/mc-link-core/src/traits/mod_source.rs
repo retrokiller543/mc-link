@@ -31,13 +31,14 @@ pub trait ConnectedModSource: Send + Sync {
     
     /// Try to get file-based operations if this source supports them
     fn as_file_based(&self) -> Option<&dyn FileBasedModSource>;
+    
+    /// Try to get API-based operations if this source supports them
+    fn as_api_based(&self) -> Option<&dyn ApiBasedModSource>;
 }
-
-pub trait ConnectedModSourceExt: ConnectedModSource {}
 
 /// Operations available on file-based mod sources (traditional servers)
 #[async_trait]
-pub trait FileBasedModSource {
+pub trait FileBasedModSource: ConnectedModSource {
     /// Upload a file to the source
     async fn upload_file(
         &self,
@@ -65,6 +66,22 @@ pub trait FileBasedModSource {
 
     /// Execute a command (if supported)
     async fn execute_command(&self, command: &str) -> Result<String>;
+}
+
+#[async_trait::async_trait]
+pub trait ApiBasedModSource: ConnectedModSource {
+    async fn list_mods(&self) -> Result<Vec<String>>;
+    async fn get_mod(&self, mod_id: &str) -> Result<()>; // TODO: Define a proper mod type based on what both APIs support
+    async fn get_mod_version(&self, mod_id: &str, version_id: &str) -> Result<()>;
+    async fn download_mod_file(
+        &self,
+        mod_id: &str,
+        version_id: &str,
+        file_name: &str, // TODO: investigate if this even is needed
+        local_path: &Path,
+        progress: Option<ProgressCallback>,
+    ) -> Result<()>;
+    
 }
 
 /// Information about a mod source
