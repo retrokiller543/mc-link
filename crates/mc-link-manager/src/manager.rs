@@ -1,38 +1,46 @@
 use crate::{ManagerError, MinecraftStructure, Result, SyncAction, SyncPlan, SyncTarget};
-use mc_link_compat::{check_compatibility, CompatConfig};
-use mc_link_config::{ServerConfig, CONFIG_MANAGER};
+use mc_link_compat::{CompatConfig, check_compatibility};
+use mc_link_config::{CONFIG_MANAGER, ServerConfig};
 use mc_link_connector::to_source;
+use mc_link_core::prelude::{ConnectedModSource, ModSource};
 use mc_link_core::{
-    GlobalJarCache, ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate,
-    ServerStructureCache,
+    Addon, CacheProvider, GlobalJarCache, ModInfo, ProgressCallback, ProgressReporter,
+    ProgressStage, ProgressUpdate, ServerStructureCache,
 };
 use std::{collections::HashMap, path::PathBuf};
 use tracing::{debug, info};
-use mc_link_core::prelude::{ModSource, ConnectedModSource};
 
 /// High-level manager for Minecraft server instances.
 ///
 /// Wraps a connector and provides operations for scanning, comparing,
 /// and synchronizing Minecraft server files and configurations.
+///
+/// The manager now uses a generic cache provider and unified addon storage
+/// to support different types of addons (mods, resource packs, etc.) through
+/// a single, type-safe interface.
 #[allow(dead_code)]
-pub struct MinecraftManager<'a>
+pub struct MinecraftManager<'a, C = GlobalJarCache>
+where
+    C: CacheProvider + 'static,
 {
     /// The underlying connected connector for server communication
     pub(crate) connector: Box<dyn ConnectedModSource>,
     server_config: Option<&'a ServerConfig>,
+    /// Unified storage for all addon types
+    addons: Vec<Addon>,
     /// Cached server structure (None = not scanned yet)
     structure: Option<MinecraftStructure>,
     /// Whether to enable parallel processing (default: true)
     pub(crate) parallel_enabled: bool,
-    /// Global JAR cache for mod metadata
-    pub jar_cache: Option<GlobalJarCache>,
+    /// Generic cache provider for addon metadata
+    pub cache: Option<C>,
     /// Server-specific structure cache
     pub(crate) structure_cache: Option<ServerStructureCache>,
     /// Progress reporter for long-running operations
     pub(crate) progress_reporter: Option<ProgressReporter>,
 }
 
-impl<'a> MinecraftManager<'a> {
+impl<'a> MinecraftManager<'a, GlobalJarCache> {
     /// Creates a Minecraft manager from a server configuration.
     ///
     /// The instance will use the appropriate connector based on the
@@ -41,9 +49,7 @@ impl<'a> MinecraftManager<'a> {
         let disconnected_connector = to_source(&server_config.connection);
         let connector = disconnected_connector.connect().await?;
 
-        debug!(
-            "Created and connected MinecraftManager from config"
-        );
+        debug!("Created and connected MinecraftManager from config");
 
         let structure_cache =
             ServerStructureCache::load(server_config.id.clone(), &CONFIG_MANAGER.cache_dir())
@@ -52,44 +58,11 @@ impl<'a> MinecraftManager<'a> {
         Ok(Self {
             connector,
             server_config: Some(server_config),
+            addons: Vec::new(),
             structure: None,
             parallel_enabled: true,
-            jar_cache: None,
+            cache: None,
             structure_cache: Some(structure_cache),
-            progress_reporter: None,
-        })
-    }
-}
-
-impl<'a> MinecraftManager<'a> {
-    /// Creates a new Minecraft manager with the given disconnected connector and connects immediately.
-    ///
-    /// # Arguments
-    ///
-    /// * `connector` - The server connector to use for operations
-    pub async fn new(connector: Box<dyn ModSource>) -> Result<Self> {
-        let connected_connector = connector.connect().await?;
-        Ok(Self {
-            connector: connected_connector,
-            server_config: None,
-            structure: None,
-            parallel_enabled: true,
-            jar_cache: None,
-            structure_cache: None,
-            progress_reporter: None,
-        })
-    }
-
-    /// Creates a manager with parallel processing disabled.
-    pub async fn new_sequential(connector: Box<dyn ModSource>) -> Result<Self> {
-        let connected_connector = connector.connect().await?;
-        Ok(Self {
-            connector: connected_connector,
-            server_config: None,
-            structure: None,
-            parallel_enabled: false,
-            jar_cache: None,
-            structure_cache: None,
             progress_reporter: None,
         })
     }
@@ -101,7 +74,7 @@ impl<'a> MinecraftManager<'a> {
         if config.cache_enabled {
             // Set up global JAR cache
             let cache_dir = CONFIG_MANAGER.cache_dir();
-            self.jar_cache = Some(GlobalJarCache::new(cache_dir, config.cache_max_size_mb)?);
+            self.cache = Some(GlobalJarCache::new(cache_dir, config.cache_max_size_mb)?);
 
             // Set up server-specific structure cache if we have server config and don't already have one
             if let Some(server_config) = self.server_config
@@ -117,6 +90,49 @@ impl<'a> MinecraftManager<'a> {
         }
 
         Ok(self)
+    }
+}
+
+impl<'a, C> MinecraftManager<'a, C>
+where
+    C: CacheProvider + 'static,
+{
+    /// Creates a new Minecraft manager with the given disconnected connector and connects immediately.
+    ///
+    /// # Arguments
+    ///
+    /// * `connector` - The server connector to use for operations
+    pub async fn new(
+        connector: Box<dyn ModSource>,
+    ) -> Result<MinecraftManager<'a, GlobalJarCache>> {
+        let connected_connector = connector.connect().await?;
+        Ok(MinecraftManager {
+            connector: connected_connector,
+            server_config: None,
+            addons: Vec::new(),
+            structure: None,
+            parallel_enabled: true,
+            cache: None,
+            structure_cache: None,
+            progress_reporter: None,
+        })
+    }
+
+    /// Creates a manager with parallel processing disabled.
+    pub async fn new_sequential(
+        connector: Box<dyn ModSource>,
+    ) -> Result<MinecraftManager<'a, GlobalJarCache>> {
+        let connected_connector = connector.connect().await?;
+        Ok(MinecraftManager {
+            connector: connected_connector,
+            server_config: None,
+            addons: Vec::new(),
+            structure: None,
+            parallel_enabled: false,
+            cache: None,
+            structure_cache: None,
+            progress_reporter: None,
+        })
     }
 
     /// Sets a progress reporter for this manager.
@@ -157,7 +173,7 @@ impl<'a> MinecraftManager<'a> {
         let use_cache = if ignore_cache {
             false
         } else if let Some(ref structure_cache) = self.structure_cache {
-            config.cache_enabled 
+            config.cache_enabled
                 && !structure_cache.is_expired(config.cache_ttl_hours)
                 && !structure_cache.jar_hashes.is_empty() // Don't use cache if it's empty
         } else {
@@ -200,13 +216,13 @@ impl<'a> MinecraftManager<'a> {
                     .copied()
                     .unwrap_or(false);
 
-                // Try to load mod info from JAR cache for each cached filename
-                if let Some(ref mut jar_cache) = self.jar_cache {
+                // Try to load mod info from cache for each cached filename
+                if let Some(ref cache_provider) = self.cache {
                     for filename in &cache.jar_hashes {
-                        if let Some(mod_info) =
-                            jar_cache.get_by_filename(filename, config.cache_ttl_hours)
-                        {
-                            structure.mods.mods.push(mod_info);
+                        if let Some(cached_addon) = cache_provider.get(filename).await {
+                            if let Some(cached_mod_info) = cached_addon.downcast_ref::<ModInfo>() {
+                                structure.mods.mods.push(cached_mod_info.clone());
+                            }
                         }
                     }
                 }
@@ -224,7 +240,8 @@ impl<'a> MinecraftManager<'a> {
 
         // Scan mods directory
         info!("Starting mod directory scan...");
-        self.scan_mods_directory(&mut structure, ignore_cache).await?;
+        self.scan_mods_directory(&mut structure, ignore_cache)
+            .await?;
 
         self.report_progress(ProgressUpdate::new(ProgressStage::Analyzing, 80, 100));
 
@@ -287,28 +304,34 @@ impl<'a> MinecraftManager<'a> {
             }
         }
 
-        // Save JAR cache if it exists (unless cache is disabled for this run)
+        // Save cache if it exists (unless cache is disabled for this run)
         if !ignore_cache
-            && let Some(ref jar_cache) = self.jar_cache
-            && let Err(e) = jar_cache.save_cache_index()
+            && let Some(ref cache_provider) = self.cache
+            && let Err(e) = cache_provider.save().await
         {
-            debug!("Failed to save JAR cache index: {}", e);
+            debug!("Failed to save cache: {}", e);
         }
 
-        // Log final cache statistics if enabled
-        if let Some(ref jar_cache) = self.jar_cache {
-            let stats = &jar_cache.stats;
-            info!(
-                final_cache_hits = stats.hits,
-                final_cache_misses = stats.misses,
-                final_hit_rate = if stats.hits + stats.misses > 0 {
-                    (stats.hits as f64 / (stats.hits + stats.misses) as f64) * 100.0
-                } else {
-                    0.0
-                },
-                total_mods_found = structure.mods.mods.len(),
-                "Final scan statistics"
-            );
+        // Log final cache statistics if enabled (only for GlobalJarCache)
+        if let Some(ref cache_provider) = self.cache {
+            // For now, we can only get stats from GlobalJarCache
+            // In the future, we might add a stats method to CacheProvider trait
+            if let Some(jar_cache) =
+                (cache_provider as &dyn std::any::Any).downcast_ref::<GlobalJarCache>()
+            {
+                let stats = &jar_cache.stats;
+                info!(
+                    final_cache_hits = stats.hits,
+                    final_cache_misses = stats.misses,
+                    final_hit_rate = if stats.hits + stats.misses > 0 {
+                        (stats.hits as f64 / (stats.hits + stats.misses) as f64) * 100.0
+                    } else {
+                        0.0
+                    },
+                    total_mods_found = structure.mods.mods.len(),
+                    "Final scan statistics"
+                );
+            }
         }
 
         self.report_progress(ProgressUpdate::new(ProgressStage::Completed, 100, 100));
@@ -334,8 +357,7 @@ impl<'a> MinecraftManager<'a> {
         &mut self,
         other: &mut MinecraftManager<'b>,
         compat_config: &CompatConfig,
-    ) -> Result<SyncPlan>
-    {
+    ) -> Result<SyncPlan> {
         // Ensure both managers have scanned their structures
         let self_structure = match self.structure {
             Some(ref s) => s,
@@ -466,7 +488,6 @@ impl<'a> MinecraftManager<'a> {
         plan: &SyncPlan,
         _progress: Option<ProgressCallback>,
     ) -> Result<()> {
-
         for action in &plan.actions {
             match action {
                 SyncAction::AddMod {
@@ -521,16 +542,15 @@ impl<'a> MinecraftManager<'a> {
                     );
 
                     if let Some(file_source) = self.connector.as_file_based() {
-                        file_source
-                            .delete_file(&remote_path)
-                            .await
-                            .map_err(|e| ManagerError::UpdateFailed {
+                        file_source.delete_file(&remote_path).await.map_err(|e| {
+                            ManagerError::UpdateFailed {
                                 action: format!(
                                     "Remove mod {}",
                                     mod_info.display_name().unwrap_or("unknown")
                                 ),
                                 reason: e.to_string(),
-                            })?;
+                            }
+                        })?;
                     } else {
                         return Err(ManagerError::UpdateFailed {
                             action: format!(
@@ -550,8 +570,8 @@ impl<'a> MinecraftManager<'a> {
                 } => {
                     if let Some(file_source) = self.connector.as_file_based() {
                         // Replace the mod file
-                        let remote_path =
-                            PathBuf::from("mods").join(current_path.file_name().unwrap_or_default());
+                        let remote_path = PathBuf::from("mods")
+                            .join(current_path.file_name().unwrap_or_default());
 
                         // Delete old version
                         let _ = file_source.delete_file(&remote_path).await;
@@ -611,9 +631,19 @@ impl<'a> MinecraftManager<'a> {
         self.structure.as_ref()
     }
 
-    /// Returns cache statistics if JAR cache is available.
+    /// Returns cache statistics if cache is available (GlobalJarCache only).
     pub fn cache_stats(&self) -> Option<mc_link_core::CacheStats> {
-        self.jar_cache.as_ref().map(|cache| cache.stats())
+        if let Some(cache) = &self.cache {
+            // Try to downcast to GlobalJarCache to get stats
+            if let Some(jar_cache) = (cache as &dyn std::any::Any).downcast_ref::<GlobalJarCache>()
+            {
+                Some(jar_cache.stats())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     }
 
     /// Forces a fresh scan, ignoring any cached structure.
@@ -633,8 +663,7 @@ impl<'a> MinecraftManager<'a> {
     }
 }
 
-impl<'a> std::fmt::Debug for MinecraftManager<'a>
-{
+impl<'a> std::fmt::Debug for MinecraftManager<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MinecraftManager")
             .field("structure", &self.structure)

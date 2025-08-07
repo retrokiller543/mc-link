@@ -1,6 +1,6 @@
+mod curseforge;
 pub mod ftp;
 pub mod local;
-mod curseforge;
 
 pub use ftp::*;
 pub use local::*;

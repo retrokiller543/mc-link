@@ -1,6 +1,7 @@
-use crate::traits::ExtractJar;
+use crate::traits::{AddonInfo, ExtractJar};
 use crate::version::Version;
 use crate::{ModLoader, ModSide};
+use std::any::Any;
 use std::path::Path;
 
 mod forge;
@@ -362,6 +363,43 @@ impl ModInfo {
                 "Wrote TOML parsing debug file"
             );
         }
+    }
+}
+
+impl AddonInfo for ModInfo {
+    fn id(&self) -> &str {
+        self.mod_id().unwrap_or("unknown")
+    }
+
+    fn version(&self) -> Option<String> {
+        match &self.loader_metadata {
+            LoaderMetadata::Forge(meta) => meta.mods.first().map(|m| m.version.as_string()),
+            LoaderMetadata::Neoforge(meta) => meta.mods.first().map(|m| m.version.as_string()),
+            LoaderMetadata::Unknown => self
+                .manifest
+                .implementation_version()
+                .map(|v| v.as_string()),
+        }
+    }
+
+    fn display_name(&self) -> &str {
+        self.display_name().unwrap_or("Unknown Mod")
+    }
+
+    fn relative_path(&self) -> &str {
+        "mods"
+    }
+
+    fn file_extensions(&self) -> &[&str] {
+        &["jar"]
+    }
+
+    fn file_path(&self) -> Option<&std::path::Path> {
+        self.file_path()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 

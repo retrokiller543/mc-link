@@ -1,20 +1,17 @@
 use async_trait::async_trait;
 use mc_link_config::LocalConnection;
-use mc_link_core::{
-    CoreError, ModInfo, ProgressCallback, Result, ServerInfo,
-    ServerStatus,
-};
 use mc_link_core::prelude::{
-    ConnectedModSource, FileBasedModSource, ModSource, SourceInfo,
-    ConnectionState, Connected, Disconnected,
+    Connected, ConnectedModSource, ConnectionState, Disconnected, FileBasedModSource, ModSource,
+    SourceInfo,
 };
+use mc_link_core::traits::mod_source::ApiBasedModSource;
+use mc_link_core::{CoreError, ModInfo, ProgressCallback, Result, ServerInfo, ServerStatus};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::warn;
-use mc_link_core::traits::mod_source::ApiBasedModSource;
 
 /// Connector for managing Minecraft servers on the local filesystem.
 pub struct LocalConnector<S: ConnectionState = Disconnected> {
@@ -132,7 +129,6 @@ impl LocalConnector<Connected> {
     }
 }
 
-
 #[async_trait]
 impl ConnectedModSource for LocalConnector<Connected> {
     async fn disconnect(self: Box<Self>) -> Result<Box<dyn ModSource>> {
@@ -160,7 +156,7 @@ impl ConnectedModSource for LocalConnector<Connected> {
 
         Ok(SourceInfo::from(server_info))
     }
-    
+
     fn as_file_based(&self) -> Option<&dyn FileBasedModSource> {
         Some(self)
     }
@@ -189,12 +185,13 @@ impl FileBasedModSource for LocalConnector<Connected> {
                 })?;
         }
 
-        let mut source = fs::File::open(&local_path)
-            .await
-            .map_err(|e| CoreError::FileOperationFailed {
-                operation: "open source file".to_string(),
-                reason: e.to_string(),
-            })?;
+        let mut source =
+            fs::File::open(&local_path)
+                .await
+                .map_err(|e| CoreError::FileOperationFailed {
+                    operation: "open source file".to_string(),
+                    reason: e.to_string(),
+                })?;
 
         let mut dest = fs::File::create(&full_remote_path).await.map_err(|e| {
             CoreError::FileOperationFailed {
@@ -216,13 +213,14 @@ impl FileBasedModSource for LocalConnector<Connected> {
         let mut bytes_copied = 0u64;
 
         loop {
-            let bytes_read = source
-                .read(&mut buffer)
-                .await
-                .map_err(|e| CoreError::FileOperationFailed {
-                    operation: "read from source".to_string(),
-                    reason: e.to_string(),
-                })?;
+            let bytes_read =
+                source
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|e| CoreError::FileOperationFailed {
+                        operation: "read from source".to_string(),
+                        reason: e.to_string(),
+                    })?;
 
             if bytes_read == 0 {
                 break;
@@ -269,12 +267,13 @@ impl FileBasedModSource for LocalConnector<Connected> {
             }
         })?;
 
-        let mut dest = fs::File::create(&local_path).await.map_err(|e| {
-            CoreError::FileOperationFailed {
-                operation: "create local file".to_string(),
-                reason: e.to_string(),
-            }
-        })?;
+        let mut dest =
+            fs::File::create(&local_path)
+                .await
+                .map_err(|e| CoreError::FileOperationFailed {
+                    operation: "create local file".to_string(),
+                    reason: e.to_string(),
+                })?;
 
         let total_size = source
             .metadata()
@@ -289,13 +288,14 @@ impl FileBasedModSource for LocalConnector<Connected> {
         let mut bytes_copied = 0u64;
 
         loop {
-            let bytes_read = source
-                .read(&mut buffer)
-                .await
-                .map_err(|e| CoreError::FileOperationFailed {
-                    operation: "read from remote".to_string(),
-                    reason: e.to_string(),
-                })?;
+            let bytes_read =
+                source
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|e| CoreError::FileOperationFailed {
+                        operation: "read from remote".to_string(),
+                        reason: e.to_string(),
+                    })?;
 
             if bytes_read == 0 {
                 break;
@@ -326,20 +326,22 @@ impl FileBasedModSource for LocalConnector<Connected> {
         }
 
         let mut files = Vec::new();
-        let mut entries = fs::read_dir(&full_path)
-            .await
-            .map_err(|e| CoreError::FileOperationFailed {
-                operation: "read directory".to_string(),
-                reason: e.to_string(),
-            })?;
+        let mut entries =
+            fs::read_dir(&full_path)
+                .await
+                .map_err(|e| CoreError::FileOperationFailed {
+                    operation: "read directory".to_string(),
+                    reason: e.to_string(),
+                })?;
 
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|e| CoreError::FileOperationFailed {
-                operation: "read directory entry".to_string(),
-                reason: e.to_string(),
-            })?
+        while let Some(entry) =
+            entries
+                .next_entry()
+                .await
+                .map_err(|e| CoreError::FileOperationFailed {
+                    operation: "read directory entry".to_string(),
+                    reason: e.to_string(),
+                })?
         {
             let path = entry.path();
             if let Ok(relative_path) = path.strip_prefix(&self.server_path) {

@@ -1,9 +1,11 @@
+pub mod addon_info;
 pub mod connection_state;
 pub mod extract_jar;
 pub mod minecraft_addon;
 pub mod mod_source;
 
-pub use connection_state::{ConnectionState, Connected, Disconnected};
+pub use addon_info::AddonInfo;
+pub use connection_state::{Connected, ConnectionState, Disconnected};
 pub use extract_jar::ExtractJar;
 pub use minecraft_addon::{MinecraftAddon, Mods};
 pub use mod_source::*;

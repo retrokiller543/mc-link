@@ -1,13 +1,12 @@
-use std::path::{Path, PathBuf};
 use crate::{ProgressCallback, Result, ServerInfo};
 use async_trait::async_trait;
+use std::path::{Path, PathBuf};
 
 /// Trait to allow dynamic checking for file-based capabilities.
 pub trait AsFileBasedModSource {
     /// Returns `Some(&dyn FileBasedModSource)` if the underlying source is file-based.
     fn as_file_based(self: &Box<Self>) -> Option<&dyn FileBasedModSource>;
 }
-
 
 /// Core trait for any source of mod information (servers, APIs, local files)
 /// This represents a disconnected source.
@@ -28,10 +27,10 @@ pub trait ConnectedModSource: Send + Sync {
 
     /// Get information about this mod source
     async fn get_source_info(&self) -> Result<SourceInfo>;
-    
+
     /// Try to get file-based operations if this source supports them
     fn as_file_based(&self) -> Option<&dyn FileBasedModSource>;
-    
+
     /// Try to get API-based operations if this source supports them
     fn as_api_based(&self) -> Option<&dyn ApiBasedModSource>;
 }
@@ -81,7 +80,6 @@ pub trait ApiBasedModSource: ConnectedModSource {
         local_path: &Path,
         progress: Option<ProgressCallback>,
     ) -> Result<()>;
-    
 }
 
 /// Information about a mod source
@@ -101,12 +99,12 @@ impl From<ServerInfo> for SourceInfo {
     fn from(server_info: ServerInfo) -> Self {
         let mut metadata = std::collections::HashMap::new();
         metadata.insert("status".to_string(), format!("{:?}", server_info.status));
-        
+
         // Add properties as metadata
         for (key, value) in server_info.properties {
             metadata.insert(format!("property.{}", key), value);
         }
-        
+
         Self {
             source_type: "Server".to_string(),
             name: "Minecraft Server".to_string(), // Default name since ServerInfo doesn't have one

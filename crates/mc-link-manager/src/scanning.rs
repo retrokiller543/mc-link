@@ -2,23 +2,31 @@ use crate::{ManagerError, MinecraftStructure, Result};
 use futures::future::join_all;
 use mc_link_compat::extract_jar_info;
 use mc_link_config::CONFIG_MANAGER;
-use mc_link_core::{ModInfo, ProgressStage, ProgressUpdate};
+use mc_link_core::{Addon, ModInfo, ProgressStage, ProgressUpdate};
 use std::path::Path;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
 };
 use tracing::{debug, info, trace, warn};
 
+use mc_link_core::CacheProvider;
+
 /// Scanning functionality for discovering and analyzing mods
-impl<'a> super::MinecraftManager<'a>
+impl<'a, C> super::MinecraftManager<'a, C>
+where
+    C: CacheProvider + 'static,
 {
     /// Scans the mods directory using the appropriate strategy (parallel/sequential)
     #[tracing::instrument(skip(self, structure), fields(parallel = self.parallel_enabled))]
-    pub async fn scan_mods_directory(&mut self, structure: &mut MinecraftStructure, ignore_cache: bool) -> Result<()> {
+    pub async fn scan_mods_directory(
+        &mut self,
+        structure: &mut MinecraftStructure,
+        ignore_cache: bool,
+    ) -> Result<()> {
         let mods_path = &structure.mods.path;
 
         self.report_progress(ProgressUpdate::with_message(
@@ -41,7 +49,7 @@ impl<'a> super::MinecraftManager<'a>
 
         if !structure.mods.exists {
             return Ok(());
-}
+        }
 
         // Filter for JAR files
         let jar_files: Vec<_> = mod_files
@@ -62,7 +70,8 @@ impl<'a> super::MinecraftManager<'a>
         ));
 
         if self.parallel_enabled {
-            self.scan_mods_parallel(&jar_files, structure, ignore_cache).await?;
+            self.scan_mods_parallel(&jar_files, structure, ignore_cache)
+                .await?;
         } else {
             self.scan_mods_sequential(&jar_files, structure).await?;
         }
@@ -81,7 +90,8 @@ impl<'a> super::MinecraftManager<'a>
         let temp_dir = self.create_temp_directory("mc-link-scan-parallel").await?;
 
         // Separate cached and non-cached files
-        let (cached_mods, files_to_download) = self.separate_cached_files(jar_files, ignore_cache).await;
+        let (cached_mods, files_to_download) =
+            self.separate_cached_files(jar_files, ignore_cache).await;
 
         // Add cached mods directly to structure
         structure.mods.mods.extend(cached_mods);
@@ -91,7 +101,9 @@ impl<'a> super::MinecraftManager<'a>
             let downloaded_files = self
                 .download_jars_parallel(&files_to_download, &temp_dir)
                 .await?;
-            let mod_infos = self.analyze_jars_parallel(downloaded_files, ignore_cache).await?;
+            let mod_infos = self
+                .analyze_jars_parallel(downloaded_files, ignore_cache)
+                .await?;
             self.add_mods_to_structure(structure, mod_infos).await?;
         }
 
@@ -126,7 +138,7 @@ impl<'a> super::MinecraftManager<'a>
         let mut cached_mods = Vec::new();
         let mut files_to_download = Vec::new();
 
-        if !config.cache_enabled || self.jar_cache.is_none() {
+        if !config.cache_enabled || self.cache.is_none() {
             return (cached_mods, jar_files.to_vec());
         }
 
@@ -137,11 +149,15 @@ impl<'a> super::MinecraftManager<'a>
                 .unwrap_or("unknown.jar")
                 .to_string();
 
-            if let Some(ref mut jar_cache) = self.jar_cache && let Some(mut cached_mod_info) = jar_cache.get_by_filename(&filename, config.cache_ttl_hours)
+            if let Some(ref cache) = self.cache
+                && let Some(cached_addon) = cache.get(&filename).await
             {
-                // Update the file path to the current remote path
-                cached_mod_info.set_file_path(jar_file.clone());
-                cached_mods.push(cached_mod_info);
+                if let Some(cached_mod_info) = cached_addon.downcast_ref::<ModInfo>() {
+                    // Update the file path to the current remote path
+                    let mut mod_info = cached_mod_info.clone();
+                    mod_info.set_file_path(jar_file.clone());
+                    cached_mods.push(mod_info);
+                }
                 debug!(filename = %filename, "Using cached mod info");
                 continue;
             }
@@ -274,7 +290,9 @@ impl<'a> super::MinecraftManager<'a>
 
         // Process each file with progress updates
         for (i, (remote_path, local_path)) in downloaded_files.into_iter().enumerate() {
-            let mod_info = self.analyze_single_jar(&remote_path, &local_path, ignore_cache).await;
+            let mod_info = self
+                .analyze_single_jar(&remote_path, &local_path, ignore_cache)
+                .await;
             let _ = tokio::fs::remove_file(&local_path).await;
             mod_infos.push(mod_info);
 
@@ -302,7 +320,12 @@ impl<'a> super::MinecraftManager<'a>
     }
 
     /// Analyzes a single JAR file to extract mod metadata, using cache if available
-    async fn analyze_single_jar(&mut self, remote_path: &Path, local_path: &Path, ignore_cache: bool) -> ModInfo {
+    async fn analyze_single_jar(
+        &mut self,
+        remote_path: &Path,
+        local_path: &Path,
+        ignore_cache: bool,
+    ) -> ModInfo {
         let config = &CONFIG_MANAGER.manager;
         let filename = remote_path
             .file_name()
@@ -311,16 +334,18 @@ impl<'a> super::MinecraftManager<'a>
             .to_string();
 
         // Try to use cache if enabled (this should rarely hit since we pre-filter in separate_cached_files)
-        if !ignore_cache && config.cache_enabled
-            && let Some(ref mut jar_cache) = self.jar_cache
-            && let Some(cached_mod_info) =
-                jar_cache.get_by_filename(&filename, config.cache_ttl_hours)
+        if !ignore_cache
+            && config.cache_enabled
+            && let Some(ref cache) = self.cache
+            && let Some(cached_addon) = cache.get(&filename).await
         {
-            // Update the file path to the current remote path
-            let mut mod_info = cached_mod_info;
-            mod_info.set_file_path(remote_path.to_path_buf());
-            debug!(filename = %filename, "Cache hit during analysis (should be rare)");
-            return mod_info;
+            if let Some(cached_mod_info) = cached_addon.downcast_ref::<ModInfo>() {
+                // Update the file path to the current remote path
+                let mut mod_info = cached_mod_info.clone();
+                mod_info.set_file_path(remote_path.to_path_buf());
+                debug!(filename = %filename, "Cache hit during analysis (should be rare)");
+                return mod_info;
+            }
         }
 
         // Cache miss or cache disabled - analyze the JAR
@@ -340,12 +365,12 @@ impl<'a> super::MinecraftManager<'a>
         };
 
         // Store in cache if enabled
-        if !ignore_cache && config.cache_enabled
-            && let Some(ref mut jar_cache) = self.jar_cache
+        if !ignore_cache
+            && config.cache_enabled
+            && let Some(ref mut cache) = self.cache
         {
-            let file_size = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
-
-            let _ = jar_cache.put_by_filename(filename.clone(), file_size, mod_info.clone());
+            let addon = Addon::from(mod_info.clone());
+            let _ = cache.put(&filename, &addon).await;
             debug!(filename = %filename, "Stored mod info in cache");
         }
 
@@ -404,8 +429,7 @@ impl<'a> super::MinecraftManager<'a>
                 });
             };
 
-            match download_result
-            {
+            match download_result {
                 Ok(_) => {
                     // Extract JAR info from downloaded file
                     match extract_jar_info(&local_jar_path) {

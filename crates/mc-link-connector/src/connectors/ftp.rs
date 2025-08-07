@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use mc_link_config::FtpConnection;
-use mc_link_core::traits::PathExt;
-use mc_link_core::{CoreError, ProgressCallback, Result};
 use mc_link_core::prelude::{
-    ModSource, ConnectedModSource, FileBasedModSource, SourceInfo,
-    ConnectionState, Connected, Disconnected,
+    Connected, ConnectedModSource, ConnectionState, Disconnected, FileBasedModSource, ModSource,
+    SourceInfo,
 };
+use mc_link_core::traits::PathExt;
+use mc_link_core::traits::mod_source::ApiBasedModSource;
+use mc_link_core::{CoreError, ProgressCallback, Result};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +15,6 @@ use suppaftp::list::File;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use tracing::debug;
-use mc_link_core::traits::mod_source::ApiBasedModSource;
 
 /// FTP connector for managing Minecraft servers over FTP protocol.
 pub struct FtpConnector<S: ConnectionState = Disconnected> {
@@ -53,11 +53,12 @@ impl FtpConnector {
 impl ModSource for FtpConnector<Disconnected> {
     async fn connect(self: Box<Self>) -> Result<Box<dyn ConnectedModSource>> {
         // Connect to FTP server
-        let mut ftp_stream_instance = AsyncFtpStream::connect(format!("{}:{}", self.host, self.port))
-            .await
-            .map_err(|e| CoreError::ConnectionFailed {
-                message: format!("Failed to connect to FTP server: {e}"),
-            })?;
+        let mut ftp_stream_instance =
+            AsyncFtpStream::connect(format!("{}:{}", self.host, self.port))
+                .await
+                .map_err(|e| CoreError::ConnectionFailed {
+                    message: format!("Failed to connect to FTP server: {e}"),
+                })?;
 
         // Login with credentials
         ftp_stream_instance

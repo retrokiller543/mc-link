@@ -1,11 +1,52 @@
 //! Caching infrastructure for Minecraft server management.
 
-use crate::{CoreError, ModInfo, Result};
+use crate::{Addon, CoreError, ModInfo, Result};
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Generic trait for cache providers that store addon information.
+///
+/// This trait abstracts the caching mechanism, allowing different implementations
+/// such as file-based caches, in-memory caches, or remote caches. All cache
+/// providers work with the unified `Addon` enum.
+#[async_trait]
+pub trait CacheProvider: Send + Sync {
+    /// Retrieves an addon from the cache using its unique key.
+    ///
+    /// The key is typically a filename or content hash that uniquely
+    /// identifies the addon file.
+    async fn get(&self, key: &str) -> Option<Addon>;
+
+    /// Stores an addon in the cache with the specified key.
+    ///
+    /// This method should handle both static addon types and custom plugin types
+    /// through the unified `Addon` enum.
+    async fn put(&mut self, key: &str, item: &Addon) -> Result<()>;
+
+    /// Checks if a key exists in the cache without retrieving the full item.
+    ///
+    /// This is useful for quick existence checks without the overhead of
+    /// deserializing the full addon information.
+    async fn contains(&self, key: &str) -> bool;
+
+    /// Persists the cache state to storage, if necessary.
+    ///
+    /// Some cache implementations (like file-based caches) may need to save
+    /// their state to disk. In-memory caches might implement this as a no-op.
+    async fn save(&self) -> Result<()>;
+
+    /// Clears all entries from the cache.
+    async fn clear(&mut self) -> Result<()>;
+
+    /// Removes expired entries from the cache.
+    ///
+    /// Returns the number of entries that were removed.
+    async fn cleanup(&mut self, ttl_hours: u32) -> Result<u32>;
+}
 
 /// Represents cached JAR file metadata with content-based addressing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -401,6 +442,71 @@ impl GlobalJarCache {
 impl Drop for GlobalJarCache {
     fn drop(&mut self) {
         let _ = self.save_cache_index();
+    }
+}
+
+#[async_trait]
+impl CacheProvider for GlobalJarCache {
+    async fn get(&self, key: &str) -> Option<Addon> {
+        // Check if the key exists in the index
+        let filename_lower = key.to_lowercase();
+        let cache_key = self
+            .index
+            .entries
+            .iter()
+            .find(|(_, entry)| entry.filename.to_lowercase() == filename_lower)
+            .map(|(hash, _)| hash.clone());
+
+        if let Some(hash) = cache_key {
+            // Check if expired
+            if let Some(entry) = self.index.entries.get(&hash) {
+                let ttl_seconds = 24_u32 as u64 * 3600; // 24 hour TTL
+                let age = current_timestamp().saturating_sub(entry.cached_at);
+                if age <= ttl_seconds {
+                    // Load from disk
+                    if let Ok(cached_info) = self.load_cache_entry(&hash) {
+                        return Some(Addon::from(cached_info.mod_info));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    async fn put(&mut self, key: &str, item: &Addon) -> Result<()> {
+        match item {
+            Addon::Mod(mod_info) => {
+                if let Some(file_path) = mod_info.file_path() {
+                    let size = std::fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
+
+                    self.put_by_filename(key.to_string(), size, mod_info.clone())?;
+                }
+            }
+            Addon::Custom(_) => {
+                // For custom addon types, we don't have specific handling yet
+                // In the future, we might serialize the trait object or handle it differently
+            }
+        }
+        Ok(())
+    }
+
+    async fn contains(&self, key: &str) -> bool {
+        self.index
+            .entries
+            .iter()
+            .any(|(_, entry)| entry.filename.to_lowercase() == key.to_lowercase())
+    }
+
+    async fn save(&self) -> Result<()> {
+        self.save_cache_index()
+    }
+
+    async fn clear(&mut self) -> Result<()> {
+        self.clear()
+    }
+
+    async fn cleanup(&mut self, ttl_hours: u32) -> Result<u32> {
+        self.cleanup(ttl_hours)
     }
 }
 

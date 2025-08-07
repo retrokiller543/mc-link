@@ -15,16 +15,175 @@ pub mod server;
 pub mod traits;
 pub mod version;
 
-pub use cache::{CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
+pub use cache::{CacheProvider, CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
 pub use error::*;
 pub use metadata::ModInfo;
 pub use progress::*;
 pub use server::*;
 pub use version::Version;
 
+// Define the unified addon enum using our macro
+addon_enum! {
+    /// Unified enum representing different types of Minecraft addons.
+    ///
+    /// This enum can represent any type of addon (mods, resource packs, etc.)
+    /// in a type-safe way, while also supporting custom plugin addons through
+    /// the `Custom` variant.
+    ///
+    /// Note: Clone and other traits are not derived due to the Custom variant
+    /// containing a trait object. Use manual implementations if needed.
+    #[derive(Debug)]
+    pub enum Addon {
+        /// Minecraft mod addon
+        Mod(ModInfo),
+        // Future addon types can be added here:
+        // ResourcePack(ResourcePackInfo),
+        // ShaderPack(ShaderPackInfo),
+        // DataPack(DataPackInfo),
+    }
+}
+
 pub mod async_trait {
     extern crate async_trait;
     pub use async_trait::async_trait;
+}
+
+/// Generates a unified enum for different addon types with automatic trait implementations.
+///
+/// This macro creates an enum with the specified variants plus a `Custom` variant for
+/// plugin support, and automatically implements the `AddonInfo` trait by delegating
+/// to the underlying types.
+///
+/// # Example
+///
+/// ```ignore
+/// use mc_link_core::addon_enum;
+///
+/// addon_enum! {
+///     #[derive(Serialize, Deserialize)]
+///     pub enum Addon {
+///         Mod(ModInfo),
+///         ResourcePack(ResourcePackInfo),
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! addon_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident($type:ty)
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant($type),
+            )*
+            /// Custom addon type for plugin support
+            Custom(Box<dyn $crate::traits::AddonInfo>),
+        }
+
+        impl $crate::traits::AddonInfo for $name {
+            fn id(&self) -> &str {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::id(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::id(info.as_ref()),
+                }
+            }
+
+            fn version(&self) -> Option<String> {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::version(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::version(info.as_ref()),
+                }
+            }
+
+            fn display_name(&self) -> &str {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::display_name(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::display_name(info.as_ref()),
+                }
+            }
+
+            fn relative_path(&self) -> &str {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::relative_path(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::relative_path(info.as_ref()),
+                }
+            }
+
+            fn file_extensions(&self) -> &[&str] {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::file_extensions(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::file_extensions(info.as_ref()),
+                }
+            }
+
+            fn file_path(&self) -> Option<&std::path::Path> {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::file_path(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::file_path(info.as_ref()),
+                }
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::as_any(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::as_any(info.as_ref()),
+                }
+            }
+        }
+
+        // Generate From implementations for easy conversion
+        $(
+            impl From<$type> for $name {
+                fn from(info: $type) -> Self {
+                    Self::$variant(info)
+                }
+            }
+        )*
+
+        impl From<Box<dyn $crate::traits::AddonInfo>> for $name {
+            fn from(info: Box<dyn $crate::traits::AddonInfo>) -> Self {
+                Self::Custom(info)
+            }
+        }
+
+        impl $name {
+            /// Attempts to downcast to a specific addon type.
+            pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+                match self {
+                    $(
+                        Self::$variant(info) => {
+                            // Try to downcast the info to the requested type
+                            <dyn $crate::traits::AddonInfo>::as_any(info).downcast_ref::<T>()
+                        }
+                    )*
+                    Self::Custom(info) => {
+                        <dyn $crate::traits::AddonInfo>::as_any(info.as_ref()).downcast_ref::<T>()
+                    }
+                }
+            }
+
+            /// Checks if this addon is of a specific variant type.
+            pub fn is_variant<T: 'static>(&self) -> bool {
+                self.downcast_ref::<T>().is_some()
+            }
+
+            /// Creates an addon from a dynamic addon info.
+            /// Since we can't safely downcast and move out of a trait object,
+            /// this always creates a Custom variant. To create specific variants,
+            /// use the From implementations directly.
+            pub fn from_dynamic(info: Box<dyn $crate::traits::AddonInfo>) -> Self {
+                Self::Custom(info)
+            }
+        }
+    };
 }
 
 /// A helper macro for the `connector!` macro to implement trait checks.
@@ -36,13 +195,13 @@ pub mod async_trait {
 /// This is not intended for direct use outside of the `connector!` macro's expansion.
 #[macro_export]
 macro_rules! connector_check {
-    ($self_ident:ident, $ident:ident) => {
-        {let _ = || {
+    ($self_ident:ident, $ident:ident) => {{
+        let _ = || {
             fn check<T: $crate::traits::$ident>() {}
             check::<Self>();
         };
-        Some($self_ident)}
-    };
+        Some($self_ident)
+    }};
 }
 
 /// Defines a state-managed connector for a `ModSource`.
