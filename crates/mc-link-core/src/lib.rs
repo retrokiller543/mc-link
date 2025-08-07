@@ -15,7 +15,8 @@ pub mod server;
 pub mod traits;
 pub mod version;
 
-pub use cache::{CacheProvider, CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
+pub use cache::{CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
+pub use traits::CacheProvider;
 pub use error::*;
 pub use metadata::ModInfo;
 pub use progress::*;

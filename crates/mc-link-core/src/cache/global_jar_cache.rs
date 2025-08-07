@@ -1,133 +1,105 @@
-//! Caching infrastructure for Minecraft server management.
+//! Global JAR cache implementation.
+//!
+//! This module provides a file-based cache for JAR file metadata with
+//! content-based addressing, LRU eviction, and size management.
 
+use super::types::{current_timestamp, CacheIndex, CacheIndexEntry, CacheStats, CachedJarInfo};
+use crate::traits::CacheProvider;
 use crate::{Addon, CoreError, ModInfo, Result};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// Generic trait for cache providers that store addon information.
-///
-/// This trait abstracts the caching mechanism, allowing different implementations
-/// such as file-based caches, in-memory caches, or remote caches. All cache
-/// providers work with the unified `Addon` enum.
-#[async_trait]
-pub trait CacheProvider: Send + Sync {
-    /// Retrieves an addon from the cache using its unique key.
-    ///
-    /// The key is typically a filename or content hash that uniquely
-    /// identifies the addon file.
-    async fn get(&self, key: &str) -> Option<Addon>;
-
-    /// Stores an addon in the cache with the specified key.
-    ///
-    /// This method should handle both static addon types and custom plugin types
-    /// through the unified `Addon` enum.
-    async fn put(&mut self, key: &str, item: &Addon) -> Result<()>;
-
-    /// Checks if a key exists in the cache without retrieving the full item.
-    ///
-    /// This is useful for quick existence checks without the overhead of
-    /// deserializing the full addon information.
-    async fn contains(&self, key: &str) -> bool;
-
-    /// Persists the cache state to storage, if necessary.
-    ///
-    /// Some cache implementations (like file-based caches) may need to save
-    /// their state to disk. In-memory caches might implement this as a no-op.
-    async fn save(&self) -> Result<()>;
-
-    /// Clears all entries from the cache.
-    async fn clear(&mut self) -> Result<()>;
-
-    /// Removes expired entries from the cache.
-    ///
-    /// Returns the number of entries that were removed.
-    async fn cleanup(&mut self, ttl_hours: u32) -> Result<u32>;
-}
-
-/// Represents cached JAR file metadata with content-based addressing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CachedJarInfo {
-    /// SHA-256 hash of the JAR file contents
-    pub hash: String,
-    /// Original filename (for reference)
-    pub filename: String,
-    /// File size in bytes
-    pub size: u64,
-    /// Extracted mod information
-    pub mod_info: ModInfo,
-    /// When this entry was cached (seconds since Unix epoch)
-    pub cached_at: u64,
-    /// Last time this entry was accessed (for LRU eviction)
-    pub last_accessed: u64,
-}
-
-impl CachedJarInfo {
-    /// Creates a new cached JAR info entry.
-    pub fn new(hash: String, filename: String, size: u64, mod_info: ModInfo) -> Self {
-        let now = current_timestamp();
-        Self {
-            hash,
-            filename,
-            size,
-            mod_info,
-            cached_at: now,
-            last_accessed: now,
-        }
-    }
-
-    /// Updates the last accessed timestamp.
-    pub fn touch(&mut self) {
-        self.last_accessed = current_timestamp();
-    }
-
-    /// Returns the age of this cache entry in seconds.
-    pub fn age_seconds(&self) -> u64 {
-        current_timestamp().saturating_sub(self.cached_at)
-    }
-
-    /// Returns whether this cache entry has expired based on TTL.
-    pub fn is_expired(&self, ttl_hours: u32) -> bool {
-        let ttl_seconds = ttl_hours as u64 * 3600;
-        self.age_seconds() > ttl_seconds
-    }
-}
-
-/// Represents an entry in the cache index.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CacheIndexEntry {
-    /// Original filename (for reference)
-    pub filename: String,
-    /// File size in bytes
-    pub size: u64,
-    /// When this entry was cached (seconds since Unix epoch)
-    pub cached_at: u64,
-    /// Last time this entry was accessed (for LRU eviction)
-    pub last_accessed: u64,
-}
-
-/// Index for fast lookup of cached JAR files.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CacheIndex {
-    pub entries: HashMap<String, CacheIndexEntry>,
-}
 
 /// Global JAR cache for storing mod metadata indexed by content hash.
+///
+/// This cache implementation provides persistent storage of JAR file metadata
+/// with the following features:
+///
+/// - **Content-based addressing**: Files are indexed by their SHA-256 hash
+/// - **LRU eviction**: Least recently used entries are evicted when space is needed
+/// - **Size management**: Configurable maximum cache size with automatic cleanup
+/// - **Persistent storage**: Cache survives application restarts
+/// - **Fast lookups**: In-memory index for quick existence checks
+///
+/// # Cache Directory Structure
+///
+/// ```text
+/// cache/
+/// ├── jars/
+/// │   ├── index.json           # Cache index for fast lookups
+/// │   ├── abc123...def.json    # Individual cache entries
+/// │   └── fed456...abc.json
+/// └── structures/              # Server structure cache (separate)
+/// ```
+///
+/// # Examples
+///
+/// ```no_run
+/// use mc_link_core::{GlobalJarCache, CacheProvider};
+/// use std::path::PathBuf;
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let cache_dir = PathBuf::from("./cache");
+/// let mut cache = GlobalJarCache::new(cache_dir, 100)?; // 100 MB cache
+///
+/// // Check if an item exists
+/// if cache.contains("my_mod.jar").await {
+///     println!("Mod is cached");
+/// }
+///
+/// // Get cache statistics
+/// let stats = cache.stats();
+/// println!("Cache usage: {:.1}%", stats.usage_percentage() * 100.0);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct GlobalJarCache {
+    /// Directory where cache files are stored
     cache_dir: PathBuf,
+    
+    /// In-memory index for fast lookups
     index: CacheIndex,
+    
+    /// Maximum cache size in bytes
     max_size_bytes: u64,
+    
+    /// Current cache size in bytes
     current_size_bytes: u64,
+    
     /// Statistics for current session
     pub stats: CacheStats,
 }
 
 impl GlobalJarCache {
     /// Creates a new global JAR cache.
+    ///
+    /// This initializes the cache directory structure and loads any existing
+    /// cache index from disk. If the cache directory doesn't exist, it will
+    /// be created.
+    ///
+    /// # Arguments
+    ///
+    /// * `cache_dir` - Base directory for cache storage
+    /// * `max_size_mb` - Maximum cache size in megabytes
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The cache directory cannot be created
+    /// - Existing cache index cannot be read or parsed
+    /// - File system permissions prevent cache operations
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use mc_link_core::GlobalJarCache;
+    /// # use std::path::PathBuf;
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let cache = GlobalJarCache::new(PathBuf::from("./cache"), 50)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new(cache_dir: PathBuf, max_size_mb: u32) -> Result<Self> {
         let jar_cache_dir = cache_dir.join("jars");
         std::fs::create_dir_all(&jar_cache_dir).map_err(|e| CoreError::FileOperationFailed {
@@ -155,6 +127,33 @@ impl GlobalJarCache {
     }
 
     /// Computes SHA-256 hash of file contents.
+    ///
+    /// This provides content-based addressing, ensuring that identical files
+    /// are cached only once regardless of their filename or location.
+    ///
+    /// # Arguments
+    ///
+    /// * `file_path` - Path to the file to hash
+    ///
+    /// # Returns
+    ///
+    /// Returns the SHA-256 hash as a hexadecimal string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use mc_link_core::GlobalJarCache;
+    /// # use std::path::Path;
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let hash = GlobalJarCache::compute_file_hash(Path::new("mod.jar"))?;
+    /// println!("File hash: {}", hash);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn compute_file_hash(file_path: &Path) -> Result<String> {
         let contents = std::fs::read(file_path).map_err(|e| CoreError::FileOperationFailed {
             operation: "read file for hashing".to_string(),
@@ -167,7 +166,19 @@ impl GlobalJarCache {
     }
 
     /// Checks if a JAR with the given filename is cached and valid.
-    /// Returns a clone of the ModInfo to avoid borrowing issues.
+    ///
+    /// This method performs filename-based lookup, which is less efficient
+    /// than hash-based lookup but more convenient when you only have the filename.
+    ///
+    /// # Arguments
+    ///
+    /// * `filename` - The filename to look up (case-insensitive)
+    /// * `ttl_hours` - Time-to-live in hours for cache validity
+    ///
+    /// # Returns
+    ///
+    /// Returns `Some(ModInfo)` if found and valid, `None` otherwise.
+    /// The returned `ModInfo` is cloned to avoid borrowing issues.
     pub fn get_by_filename(&mut self, filename: &str, ttl_hours: u32) -> Option<ModInfo> {
         let filename_lower = filename.to_lowercase();
         let cache_key = self
@@ -186,7 +197,19 @@ impl GlobalJarCache {
     }
 
     /// Checks if a JAR with the given hash is cached and valid.
-    /// Returns a clone of the ModInfo to avoid borrowing issues.
+    ///
+    /// This is the primary cache lookup method, using content hash for
+    /// efficient and accurate retrieval.
+    ///
+    /// # Arguments
+    ///
+    /// * `hash` - SHA-256 hash of the file content
+    /// * `ttl_hours` - Time-to-live in hours for cache validity
+    ///
+    /// # Returns
+    ///
+    /// Returns `Some(ModInfo)` if found and valid, `None` otherwise.
+    /// The returned `ModInfo` is cloned to avoid borrowing issues.
     pub fn get(&mut self, hash: &str, ttl_hours: u32) -> Option<ModInfo> {
         let index_entry_opt = self.index.entries.get(hash);
 
@@ -230,6 +253,20 @@ impl GlobalJarCache {
     }
 
     /// Adds a new JAR to the cache using filename as key.
+    ///
+    /// This is a convenience method that uses the filename as the hash key.
+    /// For proper content-based addressing, prefer using `put()` with a
+    /// computed hash.
+    ///
+    /// # Arguments
+    ///
+    /// * `filename` - Name of the file (used as lowercase key)
+    /// * `size` - Size of the file in bytes
+    /// * `mod_info` - Parsed mod information to cache
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cache entry cannot be written to disk.
     pub fn put_by_filename(
         &mut self,
         filename: String,
@@ -242,6 +279,23 @@ impl GlobalJarCache {
     }
 
     /// Adds a new JAR to the cache.
+    ///
+    /// This method handles cache size management, including eviction of
+    /// least recently used entries when necessary to make space.
+    ///
+    /// # Arguments
+    ///
+    /// * `hash` - Content hash or unique key for the entry
+    /// * `filename` - Original filename for reference
+    /// * `size` - Size of the file in bytes
+    /// * `mod_info` - Parsed mod information to cache
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The cache entry cannot be written to disk
+    /// - LRU eviction fails
+    /// - The file is larger than the total cache capacity
     pub fn put(
         &mut self,
         hash: String,
@@ -278,6 +332,14 @@ impl GlobalJarCache {
     }
 
     /// Removes the least recently used entry.
+    ///
+    /// This is called automatically during cache eviction when space is needed
+    /// for new entries. The LRU policy helps maintain cache efficiency by
+    /// keeping frequently accessed items.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cache file cannot be removed from disk.
     fn evict_lru(&mut self) -> Result<()> {
         let oldest_hash = self
             .index
@@ -297,6 +359,14 @@ impl GlobalJarCache {
     }
 
     /// Clears all cached entries.
+    ///
+    /// This removes all cache files from disk and resets the in-memory index.
+    /// Use with caution as this will force all subsequent lookups to miss
+    /// until the cache is repopulated.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if some cache files cannot be removed.
     pub fn clear(&mut self) -> Result<()> {
         let hashes: Vec<String> = self.index.entries.keys().cloned().collect();
         for hash in hashes {
@@ -310,11 +380,30 @@ impl GlobalJarCache {
     }
 
     /// Returns cache statistics.
+    ///
+    /// The returned statistics include current cache size, hit/miss ratios,
+    /// and other performance metrics useful for monitoring and debugging.
     pub fn stats(&self) -> CacheStats {
         self.stats.clone()
     }
 
     /// Validates and cleans up expired entries.
+    ///
+    /// This method scans the cache for entries that exceed the specified TTL
+    /// and removes them from both disk and memory. It's recommended to call
+    /// this periodically to prevent the cache from growing indefinitely.
+    ///
+    /// # Arguments
+    ///
+    /// * `ttl_hours` - Time-to-live in hours; entries older than this are removed
+    ///
+    /// # Returns
+    ///
+    /// Returns the number of expired entries that were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if some cache files cannot be removed.
     pub fn cleanup(&mut self, ttl_hours: u32) -> Result<u32> {
         let mut removed_count = 0;
         let ttl_seconds = ttl_hours as u64 * 3600;
@@ -346,6 +435,10 @@ impl GlobalJarCache {
     }
 
     /// Loads the cache index from disk.
+    ///
+    /// This is called during cache initialization to restore the in-memory
+    /// index from persistent storage. If no index file exists, an empty
+    /// index is used.
     fn load_cache_index(&mut self) -> Result<()> {
         let index_file = self.cache_dir.join("index.json");
         if !index_file.exists() {
@@ -373,6 +466,13 @@ impl GlobalJarCache {
     }
 
     /// Saves the cache index to disk.
+    ///
+    /// This persists the current in-memory index to disk, ensuring that
+    /// cache state survives application restarts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index file cannot be written.
     pub fn save_cache_index(&self) -> Result<()> {
         let index_file = self.cache_dir.join("index.json");
         let content = serde_json::to_string_pretty(&self.index).map_err(|e| {
@@ -440,6 +540,10 @@ impl GlobalJarCache {
 }
 
 impl Drop for GlobalJarCache {
+    /// Ensures the cache index is saved when the cache is dropped.
+    ///
+    /// This provides a safety net to persist cache state even if
+    /// `save_cache_index()` isn't called explicitly.
     fn drop(&mut self) {
         let _ = self.save_cache_index();
     }
@@ -477,9 +581,15 @@ impl CacheProvider for GlobalJarCache {
         match item {
             Addon::Mod(mod_info) => {
                 if let Some(file_path) = mod_info.file_path() {
-                    let size = std::fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
-
-                    self.put_by_filename(key.to_string(), size, mod_info.clone())?;
+                    let size = std::fs::metadata(file_path)
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    
+                    self.put_by_filename(
+                        key.to_string(),
+                        size,
+                        mod_info.clone(),
+                    )?;
                 }
             }
             Addon::Custom(_) => {
@@ -491,10 +601,9 @@ impl CacheProvider for GlobalJarCache {
     }
 
     async fn contains(&self, key: &str) -> bool {
-        self.index
-            .entries
-            .iter()
-            .any(|(_, entry)| entry.filename.to_lowercase() == key.to_lowercase())
+        self.index.entries.iter().any(|(_, entry)| {
+            entry.filename.to_lowercase() == key.to_lowercase()
+        })
     }
 
     async fn save(&self) -> Result<()> {
@@ -507,130 +616,5 @@ impl CacheProvider for GlobalJarCache {
 
     async fn cleanup(&mut self, ttl_hours: u32) -> Result<u32> {
         self.cleanup(ttl_hours)
-    }
-}
-
-/// Cache statistics for monitoring and management.
-#[derive(Debug, Clone)]
-pub struct CacheStats {
-    pub entry_count: usize,
-    pub total_size_bytes: u64,
-    pub max_size_bytes: u64,
-    /// Number of cache hits in current session
-    pub hits: u64,
-    /// Number of cache misses in current session
-    pub misses: u64,
-}
-
-impl CacheStats {
-    /// Returns the cache usage as a percentage (0.0-1.0).
-    pub fn usage_percentage(&self) -> f64 {
-        if self.max_size_bytes == 0 {
-            0.0
-        } else {
-            self.total_size_bytes as f64 / self.max_size_bytes as f64
-        }
-    }
-
-    /// Returns the total size in a human-readable format.
-    pub fn total_size_formatted(&self) -> String {
-        format_bytes(self.total_size_bytes)
-    }
-
-    /// Returns the max size in a human-readable format.
-    pub fn max_size_formatted(&self) -> String {
-        format_bytes(self.max_size_bytes)
-    }
-}
-
-/// Server-specific structure cache for storing scan results.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServerStructureCache {
-    /// Server ID this cache belongs to
-    pub server_id: String,
-    /// List of JAR file hashes found on this server
-    pub jar_hashes: Vec<String>,
-    /// Directory structure metadata
-    pub directory_structure: HashMap<String, bool>,
-    /// When this structure was last scanned
-    pub last_scanned: u64,
-    /// Remote file modification times for validation
-    pub file_mtimes: HashMap<String, u64>,
-}
-
-impl ServerStructureCache {
-    /// Creates a new server structure cache.
-    pub fn new(server_id: String) -> Self {
-        Self {
-            server_id,
-            jar_hashes: Vec::new(),
-            directory_structure: HashMap::new(),
-            last_scanned: current_timestamp(),
-            file_mtimes: HashMap::new(),
-        }
-    }
-
-    /// Checks if the cache is expired based on TTL.
-    pub fn is_expired(&self, ttl_hours: u32) -> bool {
-        let ttl_seconds = ttl_hours as u64 * 3600;
-        let age = current_timestamp().saturating_sub(self.last_scanned);
-        age > ttl_seconds
-    }
-
-    /// Updates the cache with new scan results.
-    pub fn update(&mut self, jar_hashes: Vec<String>, directory_structure: HashMap<String, bool>) {
-        self.jar_hashes = jar_hashes;
-        self.directory_structure = directory_structure;
-        self.last_scanned = current_timestamp();
-    }
-
-    /// Saves the structure cache to disk.
-    pub fn save(&self, cache_dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(cache_dir)?;
-        let cache_file = cache_dir.join(format!("structure_{}.json", self.server_id));
-        let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(&cache_file, json)?;
-        Ok(())
-    }
-
-    /// Loads the structure cache from disk.
-    pub fn load(server_id: String, cache_dir: &Path) -> Result<Self> {
-        let cache_file = cache_dir.join(format!("structure_{server_id}.json"));
-        if !cache_file.exists() {
-            return Ok(Self::new(server_id));
-        }
-
-        let json = std::fs::read_to_string(&cache_file)?;
-        let mut cache: Self = serde_json::from_str(&json)?;
-
-        // Ensure server_id matches (in case file was moved/renamed)
-        cache.server_id = server_id;
-        Ok(cache)
-    }
-}
-
-/// Helper function to get current timestamp in seconds since Unix epoch.
-fn current_timestamp() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs()
-}
-
-/// Helper function to format bytes in a human-readable way.
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit_index = 0;
-
-    while size >= 1024.0 && unit_index < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit_index += 1;
-    }
-
-    if unit_index == 0 {
-        format!("{} {}", bytes, UNITS[unit_index])
-    } else {
-        format!("{:.1} {}", size, UNITS[unit_index])
     }
 }

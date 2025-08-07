@@ -1,10 +1,12 @@
 pub mod addon_info;
+pub mod cache_provider;
 pub mod connection_state;
 pub mod extract_jar;
 pub mod minecraft_addon;
 pub mod mod_source;
 
 pub use addon_info::AddonInfo;
+pub use cache_provider::CacheProvider;
 pub use connection_state::{Connected, ConnectionState, Disconnected};
 pub use extract_jar::ExtractJar;
 pub use minecraft_addon::{MinecraftAddon, Mods};
