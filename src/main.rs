@@ -199,7 +199,7 @@ async fn handle_cli_command(
                     let mut manager = MinecraftManager::from_config(server_config)
                         .and_then(async |manager| {
                             Ok(manager
-                                .with_caching()?
+                                .with_caching().await?
                                 .with_progress_reporter(progress_reporter))
                         })
                         .await?;
@@ -294,7 +294,7 @@ async fn handle_cli_command(
                     MinecraftManager::from_config(source_config).await?
                 } else {
                     MinecraftManager::from_config(source_config)
-                        .and_then(async |manager| Ok(manager.with_caching()?))
+                        .and_then(async |manager| Ok(manager.with_caching().await?))
                         .await?
                 }
                 .with_progress_reporter(progress_reporter);
@@ -302,7 +302,7 @@ async fn handle_cli_command(
                     MinecraftManager::from_config(target_config).await?
                 } else {
                     MinecraftManager::from_config(target_config)
-                        .and_then(async |manager| Ok(manager.with_caching()?))
+                        .and_then(async |manager| Ok(manager.with_caching().await?))
                         .await?
                 };
 
@@ -376,7 +376,7 @@ async fn handle_cli_command(
                     MinecraftManager::from_config(source_config).await?
                 } else {
                     MinecraftManager::from_config(source_config)
-                        .and_then(async |manager| Ok(manager.with_caching()?))
+                        .and_then(async |manager| Ok(manager.with_caching().await?))
                         .await?
                 }
                 .with_progress_reporter(progress_reporter);
@@ -384,7 +384,7 @@ async fn handle_cli_command(
                     MinecraftManager::from_config(target_config).await?
                 } else {
                     MinecraftManager::from_config(target_config)
-                        .and_then(async |manager| Ok(manager.with_caching()?))
+                        .and_then(async |manager| Ok(manager.with_caching().await?))
                         .await?
                 };
 

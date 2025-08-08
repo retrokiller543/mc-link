@@ -4,7 +4,7 @@ use proc_macro::TokenStream;
 use quote::{quote, format_ident};
 use syn::{
     parse_macro_input, parse::{Parse, ParseStream}, 
-    Attribute, Expr, Field, Fields, Ident, Token, Type, Visibility,
+    Attribute, Expr, Ident, Token, Type, Visibility,
     Result as SynResult
 };
 

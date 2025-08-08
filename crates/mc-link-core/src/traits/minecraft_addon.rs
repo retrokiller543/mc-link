@@ -119,6 +119,12 @@ pub trait MinecraftAddon: Send + Sync + 'static {
     /// File extensions this addon type supports.
     const SUPPORTED_ITEMS: &'static [SupportedItems];
 
+    /// The cache namespace for this addon type.
+    /// 
+    /// This defines the semantic namespace used for caching entries of this addon type.
+    /// Examples: "mods", "config", "resource-packs", "worlds"
+    const CACHE_NAMESPACE: &'static str;
+
     /// Returns the relative path as a static string slice.
     fn relative_path() -> &'static str {
         Self::RELATIVE_PATH
@@ -154,6 +160,7 @@ impl MinecraftAddon for Mods {
     type Info = crate::ModInfo;
     const RELATIVE_PATH: &'static str = "mods";
     const SUPPORTED_ITEMS: &'static [SupportedItems] = &[SupportedItems::extension("jar")];
+    const CACHE_NAMESPACE: &'static str = "mods";
 
     async fn scan_item(file_path: &Item) -> crate::Result<Self::Info> {
         crate::ModInfo::from_jar(file_path.path.as_path())

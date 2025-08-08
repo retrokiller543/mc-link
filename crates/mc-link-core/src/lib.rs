@@ -19,7 +19,7 @@ pub mod version;
 mod addon_registry;
 
 use serde::{Deserialize, Serialize};
-pub use cache::{CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
+pub use cache::{CacheBackend, CacheBackendError, FileCacheBackend, MemoryCacheBackend, NamespaceKey, NamespaceKeyBuf, NamespaceCacheProvider, TemplateContext, create_cache_backend, create_cache_backend_from_config, is_supported_backend, supported_backends, CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
 pub use traits::CacheProvider;
 pub use error::*;
 pub use metadata::ModInfo;

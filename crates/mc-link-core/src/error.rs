@@ -27,6 +27,9 @@ pub enum CoreError {
     #[error("JAR file error in {file}: {reason}")]
     JarError { file: String, reason: String },
 
+    #[error("Cache error: {reason}")]
+    CacheError { reason: String },
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

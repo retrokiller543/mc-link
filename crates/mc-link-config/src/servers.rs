@@ -199,6 +199,8 @@ config_struct! {
         pub settings: ServerSettings = ServerSettings::default(),
         /// Compatibility checking configuration
         pub compatibility: CompatibilityConfig = CompatibilityConfig::default(),
+        /// The name of the cache backend to use
+        pub cache_backend: Option<crate::cache::CacheBackendName> = None,
         /// Last connection timestamp
         pub last_connected: Option<String> = None,
         /// Whether this server is enabled

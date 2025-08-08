@@ -61,6 +61,8 @@ pub struct FtpConnector<S: ConnectionState = Disconnected> {
 impl FtpConnector {
     /// Creates a new FTP connector with the specified connection details.
     pub fn new(config: &FtpConnection) -> Self {
+        trace!(config = ?config, "Creating new FTP connector");
+        
         Self {
             config: Arc::new(config.clone()),
             pool: None,

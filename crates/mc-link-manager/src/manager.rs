@@ -3,10 +3,7 @@ use mc_link_compat::{CompatConfig, check_compatibility};
 use mc_link_config::{CONFIG_MANAGER, ServerConfig};
 use mc_link_connector::to_source;
 use mc_link_core::prelude::{ConnectedModSource, ModSource};
-use mc_link_core::{
-    Addon, CacheProvider, GlobalJarCache, ModInfo, MinecraftAddonDescriptor, 
-    ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate, ServerStructureCache,
-};
+use mc_link_core::{Addon, CacheProvider, GlobalJarCache, ModInfo, MinecraftAddonDescriptor, ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate, ServerStructureCache, create_cache_backend, create_cache_backend_from_config, NamespaceCacheProvider};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use std::path::Path;
 use tokio::sync::Mutex;
@@ -23,7 +20,7 @@ use mc_link_core::traits::AddonInfo;
 /// all registered addon types, providing a fully extensible and type-safe
 /// interface for different addon types (mods, resource packs, etc.).
 #[allow(dead_code)]
-pub struct MinecraftManager<'a, C = GlobalJarCache>
+pub struct MinecraftManager<'a, C = NamespaceCacheProvider>
 where
     C: CacheProvider + 'static,
 {
@@ -44,7 +41,7 @@ where
     pub(crate) progress_reporter: Option<Arc<ProgressReporter>>,
 }
 
-impl<'a> MinecraftManager<'a, GlobalJarCache> {
+impl<'a> MinecraftManager<'a, NamespaceCacheProvider> {
     /// Creates a Minecraft manager from a server configuration.
     ///
     /// The instance will use the appropriate connector based on the
@@ -72,15 +69,25 @@ impl<'a> MinecraftManager<'a, GlobalJarCache> {
     }
 
     /// Sets up caching for this manager using the global configuration.
-    pub fn with_caching(mut self) -> Result<Self> {
-        let config = &CONFIG_MANAGER.manager;
+    pub async fn with_caching(mut self) -> Result<Self> {
+        let config = CONFIG_MANAGER.manager();
 
-        if config.cache_enabled {
-            // Set up global JAR cache
-            let cache_dir = CONFIG_MANAGER.cache_dir();
-            self.cache = Some(GlobalJarCache::new(cache_dir, config.cache_max_size_mb)?);
-
-            // Set up server-specific structure cache if we have server config and don't already have one
+        if config.cache.cache_enabled {
+            let backend = if let Some(server_config) = self.server_config {
+                // TODO: If backend is not specified, dont create a cache
+                let backend_name = server_config.cache_backend.as_ref()
+                    .unwrap_or(&config.cache.default_backend);
+                create_cache_backend(backend_name.as_str(), &config.cache.cache_dir).await?
+            } else {
+                create_cache_backend_from_config(&config.cache).await?
+            };
+            
+            let server_name = self.server_config.map_or("unknown", |s| s.id.as_str());
+            let context = HashMap::from_iter([("server_id".to_string(), server_name.to_string())]);
+            let provider = NamespaceCacheProvider::new(backend, context);
+            
+            self.cache = Some(provider);
+            
             if let Some(server_config) = self.server_config
                 && self.structure_cache.is_none()
             {
@@ -182,8 +189,8 @@ where
         let config = &CONFIG_MANAGER.manager;
         let use_cache = self.structure_cache
             .as_ref()
-            .map(|cache| config.cache_enabled 
-                && !cache.is_expired(config.cache_ttl_hours) 
+            .map(|cache| config.cache.cache_enabled 
+                && !cache.is_expired(config.cache.cache_ttl_hours) 
                 && !cache.jar_hashes.is_empty())
             .unwrap_or(false);
 

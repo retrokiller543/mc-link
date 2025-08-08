@@ -12,12 +12,13 @@ pub mod manager;
 pub mod prelude;
 pub mod profiles;
 pub mod servers;
+pub mod cache;
 
 use directories::ProjectDirs;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::LazyLock;
-
+use config::ValueKind;
 pub use error::*;
 pub use manager::{LogFileNameFormat, ManagerConfig};
 pub use profiles::*;
@@ -46,6 +47,44 @@ pub static CONFIG_MANAGER: LazyLock<ConfigManager> = LazyLock::new(|| match Conf
         exit(1);
     }
 });
+
+#[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PathBufExt(PathBuf);
+
+impl PathBufExt {
+    /// Creates a new `PathBufExt` from a `PathBuf`.
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+    
+    /// Creates a new `PathBufExt` from a `&Path`.
+    pub fn from_path(path: impl AsRef<Path>) -> Self {
+        Self(path.as_ref().to_path_buf())
+    }
+
+    /// Converts the `PathBufExt` back to a `PathBuf`.
+    pub fn into_path_buf(self) -> PathBuf {
+        self.0
+    }
+}
+
+impl From<PathBuf> for PathBufExt {
+    fn from(path: PathBuf) -> Self {
+        Self::new(path)
+    }
+}
+
+impl From<PathBufExt> for ValueKind {
+    fn from(value: PathBufExt) -> Self {
+        ValueKind::String(value.0.to_string_lossy().to_string())
+    }
+}
+
+impl AsRef<Path> for PathBufExt {
+    fn as_ref(&self) -> &Path {
+        self.0.as_path()
+    }
+}
 
 /// Main configuration manager for Minecraft server management.
 #[derive(Debug, Clone)]

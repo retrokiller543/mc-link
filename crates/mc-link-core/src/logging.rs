@@ -94,9 +94,7 @@ pub fn tracing(log_dir: &Path, config: &ManagerConfig) -> Result<Vec<WorkerGuard
             .with_layer(
                 layer()
                     .with_writer(stdout_writer)
-                    .with_file(false)
                     .with_thread_names(true)
-                    //.with_thread_ids(true)
                     .with_line_number(true)
                     .with_level(true)
                     .with_span_events(FmtSpan::CLOSE)
@@ -105,9 +103,7 @@ pub fn tracing(log_dir: &Path, config: &ManagerConfig) -> Result<Vec<WorkerGuard
             .with_layer(
                 layer()
                     .with_writer(file_writer)
-                    .with_file(true)
                     .with_thread_names(true)
-                    //.with_thread_ids(true)
                     .with_line_number(true)
                     .with_level(true)
                     .with_span_events(FmtSpan::CLOSE)
@@ -125,9 +121,7 @@ pub fn tracing(log_dir: &Path, config: &ManagerConfig) -> Result<Vec<WorkerGuard
             .with_layer(
                 layer()
                     .with_writer(file_writer)
-                    .with_file(true)
                     .with_thread_names(true)
-                    //.with_thread_ids(true)
                     .with_line_number(true)
                     .with_level(true)
                     .with_span_events(FmtSpan::CLOSE)

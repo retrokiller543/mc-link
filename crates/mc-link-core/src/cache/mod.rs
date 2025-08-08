@@ -130,10 +130,22 @@
 //!
 //! [`CacheProvider`]: crate::traits::CacheProvider
 
+pub mod backend;
+pub mod file_backend;
+pub mod memory_backend;
+pub mod namespace_key;
+pub mod namespace_provider;
+pub mod factory;
 pub mod global_jar_cache;
 pub mod server_structure_cache;
 pub mod types;
 
+pub use backend::{CacheBackend, CacheBackendError};
+pub use file_backend::FileCacheBackend;
+pub use memory_backend::{MemoryCacheBackend, CacheStats as MemoryCacheStats};
+pub use namespace_key::{NamespaceKey, NamespaceKeyBuf};
+pub use namespace_provider::{NamespaceCacheProvider, TemplateContext};
+pub use factory::{create_cache_backend, create_cache_backend_from_config, is_supported_backend, supported_backends};
 pub use global_jar_cache::GlobalJarCache;
 pub use server_structure_cache::ServerStructureCache;
 pub use types::{CacheIndex, CacheIndexEntry, CacheStats, CachedJarInfo, format_bytes};

@@ -14,6 +14,7 @@ pub struct MinecraftAddonDescriptor {
     
     pub relative_path: &'static str,
     pub supported_items: &'static [SupportedItems],
+    pub cache_namespace: &'static str,
 
     pub is_valid_item: fn(&Item) -> bool,
     pub scan_item: fn(&Item) -> Pin<Box<dyn Future<Output = crate::Result<Box<dyn AddonInfo>>> + Send>>,
@@ -44,6 +45,7 @@ impl Debug for MinecraftAddonDescriptor {
             .field("type_name", &self.type_name)
             .field("relative_path", &self.relative_path)
             .field("supported_items", &self.supported_items)
+            .field("cache_namespace", &self.cache_namespace)
             .field("added_by", &self.added_by)
             .field("file", &self.file)
             .finish()
@@ -65,6 +67,7 @@ macro_rules! register_minecraft_addon {
                 
                 relative_path: <$ty>::RELATIVE_PATH,
                 supported_items: <$ty>::SUPPORTED_ITEMS,
+                cache_namespace: <$ty>::CACHE_NAMESPACE,
                 is_valid_item: |item| <$ty>::is_valid_item(item),
                 scan_item: |item| {
                     let item = item.clone();
