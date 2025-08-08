@@ -125,6 +125,10 @@ config_struct! {
         pub base_path: String = "/".to_string(),
         /// Use passive mode
         pub passive_mode: bool = true,
+        /// Maximum number of concurrent FTP connections in pool (1-50, default: 10)
+        pub pool_max_size: u8 = 10,
+        /// Timeout in seconds for getting connection from pool (default: 30)
+        pub pool_timeout_seconds: u64 = 30,
     }
 }
 

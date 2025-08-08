@@ -157,6 +157,8 @@ impl ModInfo {
                 LoaderMetadata::Unknown
             }
         };
+        
+        // TODO: Handle cases where ${file.jarVersion} is used in metadata, Forge and NeoForge will take information from the JAR manifest Fabric might not so that needs to be investigated
 
         // For unknown loaders, pre-compute the derived mod ID
         let derived_mod_id = if matches!(loader_metadata, LoaderMetadata::Unknown) {

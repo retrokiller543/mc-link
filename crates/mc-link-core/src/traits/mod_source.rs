@@ -18,6 +18,9 @@ pub trait ModSource: Send + Sync {
 }
 
 /// Operations available on connected mod sources
+/// 
+/// A tip for implementers: if you need a internal mutable connection, try to avoid locking to help speed up operations when run in parallel!
+/// The Manager will spawn futures for each operation and try to run them concurrently so locking will block that performance gain and possibly slow down the scans.
 #[async_trait]
 pub trait ConnectedModSource: Send + Sync {
     /// Disconnect from the source

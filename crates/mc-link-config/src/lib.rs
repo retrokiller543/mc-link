@@ -23,6 +23,9 @@ pub use manager::{LogFileNameFormat, ManagerConfig};
 pub use profiles::*;
 pub use servers::*;
 
+// Re-export the macros
+pub use mc_link_macro::config_struct;
+
 /// Project directories for mc-link.
 pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
     if let Some(dirs) = ProjectDirs::from("com", "tosic", "mc-link") {

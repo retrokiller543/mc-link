@@ -13,3 +13,4 @@ futures-lite = "2.0"
 tracing.workspace = true
 async-trait = { workspace = true }
 serde = { workspace = true }
+deadpool = { version =  "0.12", default-features = false, features = ["managed", "rt_tokio_1"] }

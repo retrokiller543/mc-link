@@ -4,7 +4,7 @@ members = [
     "crates/mc-link-compat",
     "crates/mc-link-config",
     "crates/mc-link-connector",
-    "crates/mc-link-core",
+    "crates/mc-link-core", "crates/mc-link-macro",
     "crates/mc-link-manager",
 ]
 

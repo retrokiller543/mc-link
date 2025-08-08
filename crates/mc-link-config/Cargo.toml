@@ -17,3 +17,4 @@ config = "0.15"
 paste = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
+mc-link-macro = { path = "../mc-link-macro" }

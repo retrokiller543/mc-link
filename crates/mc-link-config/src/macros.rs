@@ -1,57 +1,7 @@
 //! Configuration definition macros for reducing boilerplate.
 
-/// Macro for defining configuration structs with automatic trait implementations.
-///
-/// This macro generates:
-/// - The struct definition with Serialize, Deserialize, Debug, Clone
-/// - Default implementation using provided default values
-/// - From<T> for config::Value implementation for integration with config crate
-#[macro_export]
-macro_rules! config_struct {
-    (
-        $(#[$struct_meta:meta])*
-        $vis:vis struct $name:ident {
-            $(
-                $(#[$field_meta:meta])*
-                $field_vis:vis $field_name:ident: $field_type:ty = $default_value:expr,
-            )*
-        }
-    ) => {
-        $(#[$struct_meta])*
-        #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-        $vis struct $name {
-            $(
-                $(#[$field_meta])*
-                $field_vis $field_name: $field_type,
-            )*
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self {
-                    $(
-                        $field_name: $default_value,
-                    )*
-                }
-            }
-        }
-
-        impl From<$name> for config::Value {
-            fn from(val: $name) -> Self {
-                use config::{ValueKind, Map};
-
-                Self::new(
-                    None,
-                    ValueKind::Table(Map::from_iter(vec![
-                        $(
-                            (stringify!($field_name).to_string(), val.$field_name.into()),
-                        )*
-                    ])),
-                )
-            }
-        }
-    };
-}
+// Note: The config_struct macro is now provided by the mc-link-macro crate
+// as a function-like proc macro for better serde integration and missing field support.
 
 /// Macro for defining configuration enums with automatic trait implementations.
 ///

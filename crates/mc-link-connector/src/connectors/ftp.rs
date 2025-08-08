@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use deadpool::{managed, Runtime};
 use mc_link_config::FtpConnection;
 use mc_link_core::prelude::{
     Connected, ConnectedModSource, ConnectionState, Disconnected, FileBasedModSource, ModSource,
@@ -13,24 +14,46 @@ use std::sync::Arc;
 use suppaftp::AsyncFtpStream;
 use suppaftp::list::File;
 use tokio::io::AsyncReadExt;
-use tokio::sync::Mutex;
-use tracing::debug;
+use tracing::{debug, warn, trace};
 use mc_link_core::traits::minecraft_addon::Item;
+
+/// FTP connection pool manager
+pub struct FtpManager {
+    config: Arc<FtpConnection>,
+}
+
+impl managed::Manager for FtpManager {
+    type Type = AsyncFtpStream;
+    type Error = suppaftp::FtpError;
+
+    async fn create(&self) -> std::result::Result<Self::Type, Self::Error> {
+        let mut stream = AsyncFtpStream::connect(format!("{}:{}", self.config.host, self.config.port)).await?;
+        stream.login(&self.config.username, &self.config.password.as_ref().unwrap_or(&String::new())).await?;
+        stream.transfer_type(suppaftp::types::FileType::Binary).await?;
+        
+        let base_str = PathBuf::from(&self.config.base_path).to_slash_lossy();
+        stream.cwd(&base_str).await?;
+        
+        Ok(stream)
+    }
+
+    async fn recycle(&self, connection: &mut Self::Type, _metrics: &managed::Metrics) -> managed::RecycleResult<Self::Error> {
+        match connection.noop().await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                debug!("FTP connection recycle failed: {}", e);
+                Err(managed::RecycleError::from(e))
+            }
+        }
+    }
+}
 
 /// FTP connector for managing Minecraft servers over FTP protocol.
 pub struct FtpConnector<S: ConnectionState = Disconnected> {
-    /// FTP server hostname
-    host: String,
-    /// FTP server port
-    port: u16,
-    /// Username for authentication
-    username: String,
-    /// Password for authentication
-    password: String,
-    /// Base path on the FTP server
-    base_path: PathBuf,
-    /// FTP connection stream wrapped in Arc<Mutex> for shared access
-    ftp_stream: Arc<Mutex<Option<AsyncFtpStream>>>,
+    /// Arc to FTP configuration
+    config: Arc<FtpConnection>,
+    /// Connection pool for FTP streams
+    pool: Option<Arc<managed::Pool<FtpManager>>>,
     /// Phantom data for connection state
     _state: PhantomData<S>,
 }
@@ -39,12 +62,8 @@ impl FtpConnector {
     /// Creates a new FTP connector with the specified connection details.
     pub fn new(config: &FtpConnection) -> Self {
         Self {
-            host: config.host.clone(),
-            port: config.port,
-            username: config.username.clone(),
-            password: config.password.clone().unwrap_or_default(),
-            base_path: PathBuf::from(&config.base_path),
-            ftp_stream: Arc::new(Mutex::new(None)),
+            config: Arc::new(config.clone()),
+            pool: None,
             _state: PhantomData,
         }
     }
@@ -53,49 +72,28 @@ impl FtpConnector {
 #[async_trait]
 impl ModSource for FtpConnector<Disconnected> {
     async fn connect(self: Box<Self>) -> Result<Box<dyn ConnectedModSource>> {
-        // Connect to FTP server
-        let mut ftp_stream_instance =
-            AsyncFtpStream::connect(format!("{}:{}", self.host, self.port))
-                .await
-                .map_err(|e| CoreError::ConnectionFailed {
-                    message: format!("Failed to connect to FTP server: {e}"),
-                })?;
-
-        // Login with credentials
-        ftp_stream_instance
-            .login(&self.username, &self.password)
-            .await
-            .map_err(|e| CoreError::AuthenticationFailed {
-                reason: format!("FTP login failed: {e}"),
+        // Create connection pool with configured settings
+        let manager = FtpManager {
+            config: self.config.clone(),
+        };
+        
+        let pool = managed::Pool::builder(manager)
+            .max_size(self.config.pool_max_size.max(1) as usize) // Ensure at least 1 connection
+            .wait_timeout(Some(std::time::Duration::from_secs(self.config.pool_timeout_seconds)))
+            .runtime(Runtime::Tokio1)
+            .build()
+            .map_err(|e| CoreError::ConnectionFailed {
+                message: format!("Failed to create connection pool: {e}"),
             })?;
 
-        // Set binary mode for file transfers
-        ftp_stream_instance
-            .transfer_type(suppaftp::types::FileType::Binary)
-            .await
-            .map_err(|e| CoreError::NetworkError {
-                message: format!("Failed to set binary mode: {e}"),
-            })?;
-
-        // Try to change to base directory to verify it exists
-        let base_str = self.base_path.to_slash_lossy();
-        ftp_stream_instance
-            .cwd(&base_str)
-            .await
-            .map_err(|_e| CoreError::ServerNotFound {
-                server_id: base_str.to_string(),
-            })?;
-
-        // Create connected version with the stream
-        *self.ftp_stream.lock().await = Some(ftp_stream_instance);
+        // Test connection by getting one from pool
+        let _conn = pool.get().await.map_err(|e| CoreError::ConnectionFailed {
+            message: format!("Failed to connect to FTP server: {e}"),
+        })?;
 
         Ok(Box::new(FtpConnector::<Connected> {
-            host: self.host,
-            port: self.port,
-            username: self.username,
-            password: self.password,
-            base_path: self.base_path,
-            ftp_stream: self.ftp_stream,
+            config: self.config,
+            pool: Some(Arc::new(pool)),
             _state: PhantomData,
         }))
     }
@@ -104,34 +102,27 @@ impl ModSource for FtpConnector<Disconnected> {
 #[async_trait]
 impl ConnectedModSource for FtpConnector<Connected> {
     async fn disconnect(self: Box<Self>) -> Result<Box<dyn ModSource>> {
-        if let Some(mut stream) = self.ftp_stream.lock().await.take() {
-            let _ = stream.quit().await;
-        }
-
+        // Pool will be dropped and connections will be closed automatically
         Ok(Box::new(FtpConnector::<Disconnected> {
-            host: self.host,
-            port: self.port,
-            username: self.username,
-            password: self.password,
-            base_path: self.base_path,
-            ftp_stream: Arc::new(Mutex::new(None)),
+            config: self.config,
+            pool: None,
             _state: PhantomData,
         }))
     }
 
     async fn is_connected(&self) -> bool {
-        self.ftp_stream.lock().await.is_some()
+        self.pool.is_some()
     }
 
     async fn get_source_info(&self) -> Result<SourceInfo> {
         let mut metadata = std::collections::HashMap::new();
-        metadata.insert("host".to_string(), self.host.clone());
-        metadata.insert("port".to_string(), self.port.to_string());
-        metadata.insert("base_path".to_string(), self.base_path.to_slash_lossy());
+        metadata.insert("host".to_string(), self.config.host.clone());
+        metadata.insert("port".to_string(), self.config.port.to_string());
+        metadata.insert("base_path".to_string(), self.config.base_path.clone());
 
         Ok(SourceInfo {
             source_type: "FTP".to_string(),
-            name: format!("FTP Server ({})", self.host),
+            name: format!("FTP Server ({})", self.config.host),
             version: None,
             metadata,
         })
@@ -147,15 +138,47 @@ impl ConnectedModSource for FtpConnector<Connected> {
 }
 
 impl FtpConnector<Connected> {
-    /// Helper method to get the FTP stream, returning an error if not connected
-    async fn get_ftp_stream(&self) -> Result<tokio::sync::MutexGuard<'_, Option<AsyncFtpStream>>> {
-        let guard = self.ftp_stream.lock().await;
-        if guard.is_none() {
-            return Err(CoreError::ConnectionFailed {
-                message: "FTP stream is not initialized".to_string(),
-            });
+    /// Helper method to get an FTP connection from the pool
+    async fn get_connection(&self) -> Result<deadpool::managed::Object<FtpManager>> {
+        let pool = self.pool.as_ref().ok_or_else(|| CoreError::ConnectionFailed {
+            message: "Connection pool not initialized".to_string(),
+        })?;
+        
+        let status = pool.status();
+        trace!(
+            "FTP pool status: size={}, available={}, waiting={}",
+            status.size,
+            status.available,
+            status.waiting
+        );
+        
+        // Add timeout warning for debugging deadlock issues
+        let start_time = std::time::Instant::now();
+        let conn_result = pool.get().await;
+        let elapsed = start_time.elapsed();
+        
+        if elapsed > std::time::Duration::from_secs(5) {
+            warn!(
+                "FTP connection acquisition took {:.2}s (pool size: {}, available: {})",
+                elapsed.as_secs_f64(),
+                status.size,
+                status.available
+            );
         }
-        Ok(guard)
+        
+        conn_result.map_err(|e| {
+            let pool_status = pool.status();
+            CoreError::ConnectionFailed {
+                message: format!(
+                    "Failed to get connection from pool after {:.2}s: {} (pool size: {}, available: {}, waiting: {})",
+                    elapsed.as_secs_f64(),
+                    e,
+                    pool_status.size,
+                    pool_status.available,
+                    pool_status.waiting
+                ),
+            }
+        })
     }
 }
 
@@ -185,26 +208,35 @@ impl FileBasedModSource for FtpConnector<Connected> {
 
         let total_size = buffer.len() as u64;
 
-        // Upload file
-        let mut ftp_guard = self.get_ftp_stream().await?;
-        let stream = ftp_guard.as_mut().unwrap(); // Safe because get_ftp_stream checks
+        // Get connection from pool with explicit scope
+        {
+            let mut conn = self.get_connection().await?;
+            
+            trace!("Starting upload of {} to {}", local_path.display(), remote_path.display());
 
-        // Create parent directories if needed
-        if let Some(parent) = remote_path.parent() {
-            let parent_str = parent.to_slash_lossy();
-            if !parent_str.is_empty() && parent_str != "." {
-                let _ = stream.mkdir(&parent_str).await;
+            // Create parent directories if needed
+            if let Some(parent) = remote_path.parent() {
+                let parent_str = parent.to_slash_lossy();
+                if !parent_str.is_empty() && parent_str != "." {
+                    let _ = conn.mkdir(&parent_str).await;
+                }
             }
-        }
 
-        // Upload the file using put_file with a byte slice
-        let mut buffer_slice = buffer.as_slice();
-        stream
-            .put_file(&remote_path.to_slash_lossy(), &mut buffer_slice)
-            .await
-            .map_err(|e| CoreError::NetworkError {
-                message: format!("Failed to upload file: {e}"),
-            })?;
+            // Upload the file using put_file with a byte slice
+            let mut buffer_slice = buffer.as_slice();
+            conn
+                .put_file(&remote_path.to_slash_lossy(), &mut buffer_slice)
+                .await
+                .map_err(|e| {
+                    warn!("FTP upload failed for {}: {}", remote_path.display(), e);
+                    CoreError::NetworkError {
+                        message: format!("Failed to upload file {}: {}", remote_path.display(), e),
+                    }
+                })?;
+            
+            trace!("Successfully uploaded {} ({} bytes)", remote_path.display(), total_size);
+            // Connection is automatically dropped here and returned to pool
+        }
 
         if let Some(callback) = progress {
             callback(total_size, total_size);
@@ -229,28 +261,49 @@ impl FileBasedModSource for FtpConnector<Connected> {
             })?;
         }
 
-        // Download file
-        let mut ftp_guard = self.get_ftp_stream().await?;
-        let stream = ftp_guard.as_mut().unwrap(); // Safe because get_ftp_stream checks
-
-        // Use retr method with proper callback to download to a buffer
-        let buffer = stream
-            .retr(&remote_path.to_slash_lossy(), |mut data_stream| {
-                Box::pin(async move {
-                    use futures_lite::io::AsyncReadExt;
-                    let mut buffer = Vec::new();
-                    match data_stream.read_to_end(&mut buffer).await {
-                        Ok(_) => Ok((buffer, data_stream)),
-                        Err(e) => Err(suppaftp::FtpError::ConnectionError(e)),
-                    }
+        // Get connection from pool with explicit scope to ensure it's dropped
+        let buffer = {
+            let mut conn = self.get_connection().await?;
+            
+            trace!("Starting download of {}", remote_path.display());
+            
+            // Use retr method with proper callback to download to a buffer
+            let download_result = conn
+                .retr(&remote_path.to_slash_lossy(), |mut data_stream| {
+                    Box::pin(async move {
+                        use futures_lite::io::AsyncReadExt;
+                        let mut buffer = Vec::new();
+                        match data_stream.read_to_end(&mut buffer).await {
+                            Ok(_) => {
+                                trace!("Successfully read {} bytes from data stream", buffer.len());
+                                Ok((buffer, data_stream))
+                            },
+                            Err(e) => {
+                                warn!("Failed to read from FTP data stream: {}", e);
+                                Err(suppaftp::FtpError::ConnectionError(e))
+                            }
+                        }
+                    })
                 })
-            })
-            .await
-            .map_err(|e| CoreError::NetworkError {
-                message: format!("Failed to download file: {e}"),
-            })?;
+                .await;
+
+            match download_result {
+                Ok(buf) => {
+                    trace!("Download completed for {}, {} bytes", remote_path.display(), buf.len());
+                    buf
+                },
+                Err(e) => {
+                    warn!("FTP download failed for {}: {}", remote_path.display(), e);
+                    return Err(CoreError::NetworkError {
+                        message: format!("Failed to download file {}: {}", remote_path.display(), e),
+                    });
+                }
+            }
+            // Connection is automatically dropped here and returned to pool
+        };
 
         let total_size = buffer.len() as u64;
+        trace!("Writing {} bytes to {}", total_size, local_path.display());
 
         // Write to local file
         tokio::fs::write(&local_path, &buffer).await.map_err(|e| {
@@ -264,82 +317,106 @@ impl FileBasedModSource for FtpConnector<Connected> {
             callback(total_size, total_size);
         }
 
+        trace!("Successfully downloaded {} ({} bytes)", remote_path.display(), total_size);
         Ok(())
     }
 
     async fn list_items(&self, remote_path: &Path) -> Result<Vec<Item>> {
-        let mut ftp_guard = self.get_ftp_stream().await?;
-        let stream = ftp_guard.as_mut().unwrap(); // Safe because get_ftp_stream checks
+        let items = {
+            let mut conn = self.get_connection().await?;
+            
+            trace!("Listing directory: {}", remote_path.display());
 
-        let entries = stream
-            .list(Some(&remote_path.to_slash_lossy()))
-            .await
-            .map_err(|e| CoreError::NetworkError {
-                message: format!("Failed to list directory: {e}"),
-            })?;
+            let entries = conn
+                .list(Some(&remote_path.to_slash_lossy()))
+                .await
+                .map_err(|e| {
+                    warn!("FTP list failed for {}: {}", remote_path.display(), e);
+                    CoreError::NetworkError {
+                        message: format!("Failed to list directory {}: {}", remote_path.display(), e),
+                    }
+                })?;
 
-        let items: Vec<Item> = entries
-            .iter()
-            .filter_map(|entry| {
-                if let Ok(file) = File::try_from(entry.as_str()) {
-                    let item_path = remote_path.join(file.name());
-                    let is_directory = file.is_directory();
-                    let is_file = !is_directory;
-                    
-                    // FTP doesn't provide hidden file info directly, so we check if filename starts with '.'
-                    let hidden = file.name().starts_with('.');
-                    
-                    debug!(
-                        "Listed FTP item: {} (dir: {}, file: {}, hidden: {})", 
-                        item_path.display(), is_directory, is_file, hidden
-                    );
-                    
-                    Some(Item::new(item_path, hidden, is_directory, is_file))
-                } else {
-                    debug!("Failed to parse FTP entry: {}", entry);
-                    None
-                }
-            })
-            .collect();
+            let items: Vec<Item> = entries
+                .iter()
+                .filter_map(|entry| {
+                    if let Ok(file) = File::try_from(entry.as_str()) {
+                        let item_path = remote_path.join(file.name());
+                        let is_directory = file.is_directory();
+                        let is_file = !is_directory;
+                        
+                        // FTP doesn't provide hidden file info directly, so we check if filename starts with '.'
+                        let hidden = file.name().starts_with('.');
+                        
+                        debug!(
+                            "Listed FTP item: {} (dir: {}, file: {}, hidden: {})", 
+                            item_path.display(), is_directory, is_file, hidden
+                        );
+                        
+                        Some(Item::new(item_path, hidden, is_directory, is_file))
+                    } else {
+                        debug!("Failed to parse FTP entry: {}", entry);
+                        None
+                    }
+                })
+                .collect();
+
+            trace!("Listed {} items in {}", items.len(), remote_path.display());
+            items
+            // Connection is automatically dropped here and returned to pool
+        };
 
         Ok(items)
     }
 
     async fn delete_file(&self, remote_path: &Path) -> Result<()> {
-        let mut ftp_guard = self.get_ftp_stream().await?;
-        let stream = ftp_guard.as_mut().unwrap(); // Safe because get_ftp_stream checks
+        let mut conn = self.get_connection().await?;
+        
+        trace!("Deleting: {}", remote_path.display());
 
         // Try to delete as file first, then as directory
         let path_str = remote_path.to_slash_lossy();
-        match stream.rm(&path_str).await {
-            Ok(_) => Ok(()),
+        let result = match conn.rm(&path_str).await {
+            Ok(_) => {
+                trace!("Successfully deleted file: {}", remote_path.display());
+                Ok(())
+            },
             Err(_) => {
                 // Try as directory
-                stream
+                conn
                     .rmdir(&path_str)
                     .await
-                    .map_err(|e| CoreError::FileOperationFailed {
-                        operation: "delete file/directory".to_string(),
-                        reason: format!("Failed to delete: {e}"),
+                    .map_err(|e| {
+                        warn!("Failed to delete {}: {}", remote_path.display(), e);
+                        CoreError::FileOperationFailed {
+                            operation: "delete file/directory".to_string(),
+                            reason: format!("Failed to delete {}: {}", remote_path.display(), e),
+                        }
                     })
+                    .map(|_| trace!("Successfully deleted directory: {}", remote_path.display()))
             }
-        }
+        };
+        
+        result
     }
 
     async fn create_directory(&self, remote_path: &Path) -> Result<()> {
-        let mut ftp_guard = self.get_ftp_stream().await?;
-        let stream = ftp_guard.as_mut().unwrap(); // Safe because get_ftp_stream checks
+        let mut conn = self.get_connection().await?;
+        
+        trace!("Creating directory: {}", remote_path.display());
 
         let path_str = remote_path.to_slash_lossy();
-        stream
+        conn
             .mkdir(&path_str)
             .await
-            .map_err(|e| CoreError::FileOperationFailed {
-                operation: "create directory".to_string(),
-                reason: format!("Failed to create directory: {e}"),
-            })?;
-
-        Ok(())
+            .map_err(|e| {
+                warn!("Failed to create directory {}: {}", remote_path.display(), e);
+                CoreError::FileOperationFailed {
+                    operation: "create directory".to_string(),
+                    reason: format!("Failed to create directory {}: {}", remote_path.display(), e),
+                }
+            })
+            .map(|_| trace!("Successfully created directory: {}", remote_path.display()))
     }
 
     async fn execute_command(&self, _command: &str) -> Result<String> {
