@@ -1,35 +1,39 @@
-use crate::{ManagerError, MinecraftStructure, Result, SyncAction, SyncPlan, SyncTarget};
+use crate::{ManagerError, Result, SyncAction, SyncPlan, SyncTarget};
 use mc_link_compat::{CompatConfig, check_compatibility};
 use mc_link_config::{CONFIG_MANAGER, ServerConfig};
 use mc_link_connector::to_source;
 use mc_link_core::prelude::{ConnectedModSource, ModSource};
 use mc_link_core::{
-    Addon, CacheProvider, GlobalJarCache, ModInfo, ProgressCallback, ProgressReporter,
-    ProgressStage, ProgressUpdate, ServerStructureCache,
+    Addon, CacheProvider, GlobalJarCache, ModInfo, MinecraftAddonDescriptor, 
+    ProgressCallback, ProgressReporter, ProgressStage, ProgressUpdate, ServerStructureCache,
 };
-use std::{collections::HashMap, path::PathBuf};
-use tracing::{debug, info};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::path::Path;
+use tokio::sync::Mutex;
+use tracing::{debug, error, info, warn};
+use inventory;
+use mc_link_core::traits::AddonInfo;
 
 /// High-level manager for Minecraft server instances.
 ///
 /// Wraps a connector and provides operations for scanning, comparing,
 /// and synchronizing Minecraft server files and configurations.
 ///
-/// The manager now uses a generic cache provider and unified addon storage
-/// to support different types of addons (mods, resource packs, etc.) through
-/// a single, type-safe interface.
+/// The manager uses the inventory registry system to discover and scan
+/// all registered addon types, providing a fully extensible and type-safe
+/// interface for different addon types (mods, resource packs, etc.).
 #[allow(dead_code)]
 pub struct MinecraftManager<'a, C = GlobalJarCache>
 where
     C: CacheProvider + 'static,
 {
     /// The underlying connected connector for server communication
-    pub(crate) connector: Box<dyn ConnectedModSource>,
+    pub(crate) connector: Arc<dyn ConnectedModSource>,
     server_config: Option<&'a ServerConfig>,
-    /// Unified storage for all addon types
-    addons: Vec<Addon>,
-    /// Cached server structure (None = not scanned yet)
-    structure: Option<MinecraftStructure>,
+    /// Unified storage for all addon types organized by descriptor reference
+    addons_by_descriptor: HashMap<&'static MinecraftAddonDescriptor, Vec<Addon>>,
+    /// Whether scanning has been completed
+    is_scanned: bool,
     /// Whether to enable parallel processing (default: true)
     pub(crate) parallel_enabled: bool,
     /// Generic cache provider for addon metadata
@@ -37,7 +41,7 @@ where
     /// Server-specific structure cache
     pub(crate) structure_cache: Option<ServerStructureCache>,
     /// Progress reporter for long-running operations
-    pub(crate) progress_reporter: Option<ProgressReporter>,
+    pub(crate) progress_reporter: Option<Arc<ProgressReporter>>,
 }
 
 impl<'a> MinecraftManager<'a, GlobalJarCache> {
@@ -56,10 +60,10 @@ impl<'a> MinecraftManager<'a, GlobalJarCache> {
                 .unwrap_or_else(|_| ServerStructureCache::new(server_config.id.clone()));
 
         Ok(Self {
-            connector,
+            connector: Arc::from(connector),
             server_config: Some(server_config),
-            addons: Vec::new(),
-            structure: None,
+            addons_by_descriptor: HashMap::new(),
+            is_scanned: false,
             parallel_enabled: true,
             cache: None,
             structure_cache: Some(structure_cache),
@@ -107,10 +111,10 @@ where
     ) -> Result<MinecraftManager<'a, GlobalJarCache>> {
         let connected_connector = connector.connect().await?;
         Ok(MinecraftManager {
-            connector: connected_connector,
+            connector: Arc::from(connected_connector),
             server_config: None,
-            addons: Vec::new(),
-            structure: None,
+            addons_by_descriptor: HashMap::new(),
+            is_scanned: false,
             parallel_enabled: true,
             cache: None,
             structure_cache: None,
@@ -124,10 +128,10 @@ where
     ) -> Result<MinecraftManager<'a, GlobalJarCache>> {
         let connected_connector = connector.connect().await?;
         Ok(MinecraftManager {
-            connector: connected_connector,
+            connector: Arc::from(connected_connector),
             server_config: None,
-            addons: Vec::new(),
-            structure: None,
+            addons_by_descriptor: HashMap::new(),
+            is_scanned: false,
             parallel_enabled: false,
             cache: None,
             structure_cache: None,
@@ -137,7 +141,7 @@ where
 
     /// Sets a progress reporter for this manager.
     pub fn with_progress_reporter(mut self, reporter: ProgressReporter) -> Self {
-        self.progress_reporter = Some(reporter);
+        self.progress_reporter = Some(Arc::new(reporter));
         self
     }
 
@@ -148,200 +152,481 @@ where
         }
     }
 
-    /// Connects to the server and scans its structure.
-    ///
-    /// This will scan the mods directory and other relevant folders,
-    /// reading mod metadata in parallel for performance.
-    /// Uses caching when available to improve performance.
+    /// Scans server using inventory registry to discover all addon types.
+    /// Reads addon metadata in parallel for performance with caching.
     #[tracing::instrument(skip(self))]
-    pub async fn scan(&mut self) -> Result<&MinecraftStructure> {
+    pub async fn scan(&mut self) -> Result<()> {
         self.scan_with_options(false).await
     }
 
-    /// Scans with cache override options.
+    /// Scans with cache override options using inventory registry.
     #[tracing::instrument(skip(self))]
-    pub async fn scan_with_options(&mut self, ignore_cache: bool) -> Result<&MinecraftStructure> {
-        use tracing::info;
-
+    pub async fn scan_with_options(&mut self, ignore_cache: bool) -> Result<()> {
         self.report_progress(ProgressUpdate::new(ProgressStage::CheckingCache, 10, 100));
 
-        // Get source info to determine root structure
-        let _source_info = self.connector.get_source_info().await?;
+        if !ignore_cache {
+            self.try_load_from_cache().await?;
+        }
 
-        // Check if we can use cached structure
+        self.scan_all_addon_types(ignore_cache).await?;
+        self.update_caches(ignore_cache).await?;
+        
+        self.report_progress(ProgressUpdate::new(ProgressStage::Completed, 100, 100));
+        self.is_scanned = true;
+        
+        Ok(())
+    }
+
+    /// Try to load from cache, returns true if successful
+    async fn try_load_from_cache(&mut self) -> Result<bool> {
         let config = &CONFIG_MANAGER.manager;
-        let use_cache = if ignore_cache {
-            false
-        } else if let Some(ref structure_cache) = self.structure_cache {
-            config.cache_enabled
-                && !structure_cache.is_expired(config.cache_ttl_hours)
-                && !structure_cache.jar_hashes.is_empty() // Don't use cache if it's empty
-        } else {
-            false
-        };
+        let use_cache = self.structure_cache
+            .as_ref()
+            .map(|cache| config.cache_enabled 
+                && !cache.is_expired(config.cache_ttl_hours) 
+                && !cache.jar_hashes.is_empty())
+            .unwrap_or(false);
 
-        if use_cache {
-            info!("Using cached server structure");
-            self.report_progress(ProgressUpdate::with_message(
-                ProgressStage::Completed,
-                100,
-                100,
-                "Using cached structure".to_string(),
-            ));
+        if !use_cache {
+            return Ok(false);
+        }
 
-            // Load structure from cache - for now create a basic structure
-            // In the future, we could store the full MinecraftStructure in cache
-            let mut structure = MinecraftStructure::new(PathBuf::from("."));
+        info!("Using cached server structure");
+        self.load_addons_from_cache().await;
+        self.report_progress(ProgressUpdate::with_message(
+            ProgressStage::Completed, 100, 100, "Using cached structure".to_string()));
+        Ok(true)
+    }
 
-            // Mark directories as existing based on cache
-            if let Some(ref cache) = self.structure_cache {
-                structure.mods.exists = cache
-                    .directory_structure
-                    .get("mods")
-                    .copied()
-                    .unwrap_or(false);
-                structure.config.exists = cache
-                    .directory_structure
-                    .get("config")
-                    .copied()
-                    .unwrap_or(false);
-                structure.resourcepacks.exists = cache
-                    .directory_structure
-                    .get("resourcepacks")
-                    .copied()
-                    .unwrap_or(false);
-                structure.shaderpacks.exists = cache
-                    .directory_structure
-                    .get("shaderpacks")
-                    .copied()
-                    .unwrap_or(false);
-
-                // Try to load mod info from cache for each cached filename
-                if let Some(ref cache_provider) = self.cache {
-                    for filename in &cache.jar_hashes {
-                        if let Some(cached_addon) = cache_provider.get(filename).await {
-                            if let Some(cached_mod_info) = cached_addon.downcast_ref::<ModInfo>() {
-                                structure.mods.mods.push(cached_mod_info.clone());
-                            }
+    /// Load addons from cache and match them to their descriptors
+    async fn load_addons_from_cache(&mut self) {
+        let mut addons_to_store: Vec<(&'static MinecraftAddonDescriptor, Addon)> = Vec::new();
+        
+        if let (Some(cache_provider), Some(structure_cache)) = (&self.cache, &self.structure_cache) {
+            for filename in &structure_cache.jar_hashes {
+                if let Some(cached_addon) = cache_provider.get(filename).await {
+                    // Find the appropriate descriptor for this addon
+                    for descriptor in inventory::iter::<MinecraftAddonDescriptor> {
+                        if (descriptor.supports_info_type)(&cached_addon as &dyn AddonInfo) {
+                            addons_to_store.push((descriptor, cached_addon));
+                            break;
                         }
                     }
                 }
-
-                info!("Loaded {} mods from cache", structure.mods.mods.len());
             }
-
-            self.structure = Some(structure);
-            return Ok(self.structure.as_ref().unwrap());
         }
+        
+        // Store all the collected addons
+        for (descriptor, addon) in addons_to_store {
+            self.store_addon_by_descriptor(descriptor, addon);
+        }
+        
+        let total_addons: usize = self.addons_by_descriptor.values().map(|v| v.len()).sum();
+        info!("Loaded {} addons from cache", total_addons);
+    }
 
-        let mut structure = MinecraftStructure::new(PathBuf::from("."));
+    /// Store addon using descriptor reference as key
+    fn store_addon_by_descriptor(&mut self, descriptor: &'static MinecraftAddonDescriptor, addon: Addon) {
+        self.addons_by_descriptor.entry(descriptor).or_insert_with(Vec::new).push(addon);
+    }
 
+    /// Scan all registered addon types using inventory
+    async fn scan_all_addon_types(&mut self, ignore_cache: bool) -> Result<()> {
         self.report_progress(ProgressUpdate::new(ProgressStage::Listing, 20, 100));
-
-        // Scan mods directory
-        info!("Starting mod directory scan...");
-        self.scan_mods_directory(&mut structure, ignore_cache)
-            .await?;
-
-        self.report_progress(ProgressUpdate::new(ProgressStage::Analyzing, 80, 100));
-
-        info!("Found {} mods total", structure.mods.mods.len());
-
-        // Log each mod found
-        for (i, mod_info) in structure.mods.mods.iter().enumerate() {
-            info!(
-                index = i,
-                mod_id = ?mod_info.mod_id(),
-                mod_name = ?mod_info.display_name(),
-                version = ?mod_info.version(),
-                file_path = ?mod_info.file_path().map(|p| p.display()),
-                side = ?mod_info.side(),
-                loader = ?mod_info.loader(),
-                "Scanned mod"
-            );
+        
+        // Use inventory to discover all registered addon types
+        for descriptor in inventory::iter::<MinecraftAddonDescriptor> {
+            info!("Scanning {} addons", descriptor.type_name);
+            self.scan_addon_type(descriptor, ignore_cache).await?;
         }
 
-        self.report_progress(ProgressUpdate::new(ProgressStage::Listing, 90, 100));
+        let total_addons: usize = self.addons_by_descriptor.values().map(|v| v.len()).sum();
+        info!("Found {} total addons across all types", total_addons);
 
-        // Scan other directories
-        structure.config.exists = self.check_directory_exists(&structure.config.path).await?;
-        structure.resourcepacks.exists = self
-            .check_directory_exists(&structure.resourcepacks.path)
-            .await?;
-        structure.shaderpacks.exists = self
-            .check_directory_exists(&structure.shaderpacks.path)
-            .await?;
+        Ok(())
+    }
+
+    /// Scan a specific addon type
+    async fn scan_addon_type(&mut self, descriptor: &'static MinecraftAddonDescriptor, ignore_cache: bool) -> Result<()> {
+        let file_source = self.connector.as_file_based()
+            .ok_or_else(|| ManagerError::UpdateFailed {
+                action: "List addon files".to_string(),
+                reason: "Connector does not support file operations".to_string(),
+            })?;
+
+        let items = file_source.list_items(Path::new(descriptor.relative_path)).await.unwrap_or_default();
+        let valid_items: Vec<_> = items.into_iter()
+            .filter(|item| (descriptor.is_valid_item)(item))
+            .collect();
+
+        if valid_items.is_empty() {
+            return Ok(());
+        }
+
+        info!("Processing {} {} files", valid_items.len(), descriptor.type_name);
+        let addons = self.process_addon_items(&valid_items, descriptor, ignore_cache).await?;
+        
+        if !addons.is_empty() {
+            self.addons_by_descriptor.entry(descriptor).or_insert_with(Vec::new).extend(addons);
+        }
+
+        Ok(())
+    }
+
+    /// Process addon items for a specific type
+    #[tracing::instrument(skip(self, items), err, fields(type = descriptor.type_name))]
+    async fn process_addon_items(&mut self, items: &[mc_link_core::traits::Item], descriptor: &'static MinecraftAddonDescriptor, ignore_cache: bool) -> Result<Vec<Addon>> {
+        let mut cached_addons = Vec::new();
+        let mut items_to_download = Vec::new();
+
+        // Stage 1: Fast cache check
+        #[cfg(feature = "performance")]
+        let start_time = std::time::Instant::now();
+        
+        if !ignore_cache {
+            if let Some(ref cache) = self.cache {
+                for item in items {
+                    if let Some(filename) = item.path().file_name().and_then(|n| n.to_str()) {
+                        if let Some(cached_addon) = cache.get(filename).await {
+                            cached_addons.push(cached_addon);
+                        } else {
+                            items_to_download.push(item.clone());
+                        }
+                    }
+                }
+            } else {
+                items_to_download.extend_from_slice(items);
+            }
+        } else {
+            items_to_download.extend_from_slice(items);
+        }
+        
+        #[cfg(feature = "performance")]
+        {
+            let elapsed = start_time.elapsed();
+            info!("Cache check took: {:?}", elapsed);
+        }
+        
+        #[cfg(feature = "performance")]
+        let start_time = std::time::Instant::now();
+
+        // Stage 2: Concurrent downloads
+        let total_downloads = items_to_download.len() as u64;
+        let download_progress = Arc::new(Mutex::new(0));
+        self.report_progress(ProgressUpdate::new(ProgressStage::Downloading, 0, total_downloads));
+
+        let download_futures = items_to_download.into_iter().map(|item| {
+            let connector = Arc::clone(&self.connector);
+            let progress = Arc::clone(&download_progress);
+            let reporter = self.progress_reporter.clone();
+            async move {
+                let result = Self::download_item_for_scanning(&item, connector).await;
+                let mut num = progress.lock().await;
+                
+                *num += 1;
+                
+                if let Some(reporter) = reporter {
+                    reporter(ProgressUpdate::new(ProgressStage::Downloading, *num, total_downloads));
+                }
+                
+                result
+            }
+        });
+        let downloaded_items: Vec<_> = futures::future::join_all(download_futures)
+            .await
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        
+        #[cfg(feature = "performance")]
+        {
+            let elapsed = start_time.elapsed();
+            info!("Download stage took: {:?}", elapsed);
+        }
+        
+        #[cfg(feature = "performance")]
+        let start_time = std::time::Instant::now();
+
+        // Stage 3: Concurrent scanning
+        let total_scans = downloaded_items.len() as u64;
+        let scan_progress = Arc::new(Mutex::new(0));
+        self.report_progress(ProgressUpdate::new(ProgressStage::Analyzing, 0, total_scans));
+
+        let scan_futures = downloaded_items.into_iter().map(|item| {
+            let progress = Arc::clone(&scan_progress);
+            let reporter = self.progress_reporter.clone();
+            async move {
+                let result = Self::scan_local_item(&item, descriptor).await;
+                let mut num = progress.lock().await;
+                *num += 1;
+                if let Some(reporter) = reporter {
+                    reporter(ProgressUpdate::new(ProgressStage::Analyzing, *num, total_scans));
+                }
+                result
+            }
+        });
+        let mut processed_addons: Vec<Addon> = futures::future::join_all(scan_futures)
+            .await
+            .into_iter()
+            .filter_map(|result| result)
+            .collect();
+        
+        #[cfg(feature = "performance")]
+        {
+            let elapsed = start_time.elapsed();
+            info!("Scan stage took: {:?}", elapsed);
+        }
+        
+        #[cfg(feature = "performance")]
+        let start_time = std::time::Instant::now();
+
+        // Stage 4: Cache update and merge
+        if !ignore_cache {
+            if let Some(ref mut cache) = self.cache {
+                let total_updates = processed_addons.len() as u64;
+                let reporter = self.progress_reporter.clone();
+                
+                if let Some(reporter) = reporter {
+                    reporter(ProgressUpdate::new(ProgressStage::UpdatingCache, 0, total_updates));
+                }
+                
+                let cache_progress = Arc::new(Mutex::new(0));
+
+                for addon in &processed_addons {
+                    let reporter = self.progress_reporter.clone();
+                    
+                    if let Some(filename) = addon.file_path().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+                        let _ = cache.put(filename, addon).await;
+                        
+                        if let Some(reporter) = reporter {
+                            let total_updates = processed_addons.len() as u64;
+                            let mut num = cache_progress.lock().await;
+                            *num += 1;
+                            
+                            reporter(ProgressUpdate::new(ProgressStage::UpdatingCache, *num, total_updates));
+                        }
+                    }
+                }
+            }
+        }
+        
+        processed_addons.extend(cached_addons);
+        
+        #[cfg(feature = "performance")]
+        {
+            let elapsed = start_time.elapsed();
+            info!("Cache update stage took: {:?}", elapsed);
+        }
+        
+        Ok(processed_addons)
+    }
+
+    /// Downloads a single item for scanning.
+    #[tracing::instrument(skip(connector), err)]
+    async fn download_item_for_scanning(item: &mc_link_core::traits::Item, connector: Arc<dyn ConnectedModSource>) -> Result<mc_link_core::traits::Item> {
+        let file_source = connector.as_file_based().ok_or_else(|| ManagerError::UpdateFailed {
+            action: "Download".to_string(),
+            reason: "Not a file-based connector".to_string(),
+        })?;
+        
+        let temp_dir = std::env::temp_dir().join("mc-link-scanning");
+        tokio::fs::create_dir_all(&temp_dir).await.map_err(|e| {
+            ManagerError::UpdateFailed {
+                action: "Create temp directory for scanning".to_string(),
+                reason: e.to_string(),
+            }
+        })?;
+
+        let filename = item.path().file_name().unwrap_or_else(|| std::ffi::OsStr::new("unknown"));
+        let local_path = temp_dir.join(filename);
+
+        file_source
+            .download_file(item.path(), &local_path, None)
+            .await
+            .map_err(|e| ManagerError::UpdateFailed {
+                action: "Download file for scanning".to_string(),
+                reason: e.to_string(),
+            })?;
+
+        Ok(mc_link_core::traits::minecraft_addon::Item::new(
+            local_path,
+            item.is_hidden(),
+            false, 
+            true,
+        ))
+    }
+
+    /// Scans a single local item.
+    #[tracing::instrument(skip(descriptor))]
+    async fn scan_local_item(item: &mc_link_core::traits::Item, descriptor: &'static MinecraftAddonDescriptor) -> Option<Addon> {
+        if !(descriptor.is_valid_item)(item) {
+            debug!("Downloaded item {} is not valid for scanning", item.path().display());
+            return None;
+        }
+
+        match (descriptor.scan_item)(item).await {
+            Ok(addon_info) => Some(Addon::from_dynamic(addon_info)),
+            Err(e) => {
+                warn!("Failed to scan {}: {}", item.path().display(), e);
+                None
+            }
+        }
+    }
+
+    /// Process a single addon item following the correct cache/download/scan flow
+    async fn _process_single_addon_item(&mut self, item: &mc_link_core::traits::Item, descriptor: &'static MinecraftAddonDescriptor, ignore_cache: bool) -> Option<Addon> {
+        let filename = item.path().file_name()?.to_str()?.to_string();
+
+        // Step 1: Check cache first if enabled
+        if !ignore_cache {
+            if let Some(ref cache) = self.cache {
+                if let Some(cached_addon) = cache.get(&filename).await {
+                    debug!("Cache hit for {}", filename);
+                    return Some(cached_addon);
+                }
+            }
+        }
+
+        // Step 2: Cache miss or bypassed - download the file
+        let file_source = self.connector.as_file_based()?;
+        let local_item = match self.download_file_for_scanning(item, file_source).await {
+            Ok(local_item) => local_item,
+            Err(e) => {
+                error!("Failed to download file for scanning {}: {}", filename, e);
+                return None;
+            }
+        };
+
+        // Step 3: Check if the downloaded item is valid to scan
+        if !(descriptor.is_valid_item)(&local_item) {
+            debug!("Downloaded item {} is not valid for scanning", filename);
+            return None;
+        }
+
+        // Step 4: Scan the local downloaded file
+        match (descriptor.scan_item)(&local_item).await {
+            Ok(addon_info) => {
+                let addon = Addon::from_dynamic(addon_info);
+                
+                // Step 5: Store in cache if enabled
+                if !ignore_cache && let Some(ref mut cache) = self.cache {
+                    info!("Storing {} in cache", filename);
+                    let _ = cache.put(&filename, &addon).await;
+                }
+                
+                Some(addon)
+            }
+            Err(e) => {
+                warn!("Failed to scan {}: {}", filename, e);
+                None
+            }
+        }
+    }
+
+    /// Downloads a file for scanning and returns a local Item
+    async fn download_file_for_scanning(
+        &self,
+        remote_item: &mc_link_core::traits::Item,
+        file_source: &dyn mc_link_core::prelude::FileBasedModSource,
+    ) -> crate::Result<mc_link_core::traits::minecraft_addon::Item> {
+        // Create temp directory for downloads
+        let temp_dir = std::env::temp_dir().join("mc-link-scanning");
+        tokio::fs::create_dir_all(&temp_dir).await.map_err(|e| {
+            crate::ManagerError::UpdateFailed {
+                action: "Create temp directory for scanning".to_string(),
+                reason: e.to_string(),
+            }
+        })?;
+
+        let filename = remote_item.path().file_name().unwrap_or_else(|| std::ffi::OsStr::new("unknown"));
+        let local_path = temp_dir.join(filename);
+
+        // Download the file
+        file_source
+            .download_file(remote_item.path(), &local_path, None)
+            .await
+            .map_err(|e| crate::ManagerError::UpdateFailed {
+                action: "Download file for scanning".to_string(),
+                reason: e.to_string(),
+            })?;
+
+        // Return local Item for the downloaded file
+        Ok(mc_link_core::traits::minecraft_addon::Item::new(
+            local_path,
+            remote_item.is_hidden(),
+            false, // downloaded file is not a directory
+            true,  // downloaded file is a file
+        ))
+    }
+
+    /// Update all caches
+    async fn update_caches(&mut self, ignore_cache: bool) -> Result<()> {
+        if ignore_cache {
+            return Ok(());
+        }
 
         self.report_progress(ProgressUpdate::new(ProgressStage::UpdatingCache, 95, 100));
 
-        // Update structure cache with new data (unless cache is disabled for this run)
-        if !ignore_cache && let Some(ref mut structure_cache) = self.structure_cache {
-            let jar_hashes: Vec<String> = structure
-                .mods
-                .mods
-                .iter()
-                .filter_map(|mod_info| {
-                    mod_info
-                        .file_path()
-                        .and_then(|p| p.file_name())
-                        .and_then(|name| name.to_str())
-                        .map(|s| s.to_lowercase())
-                })
+        // Update structure cache with addon filenames
+        if let Some(ref mut structure_cache) = self.structure_cache {
+            let addon_hashes: Vec<String> = self.addons_by_descriptor
+                .values()
+                .flatten()
+                .filter_map(|addon| addon.file_path())
+                .filter_map(|path| path.file_name())
+                .filter_map(|name| name.to_str())
+                .map(|s| s.to_lowercase())
                 .collect();
 
-            let mut directory_structure = HashMap::new();
-            directory_structure.insert("mods".to_string(), structure.mods.exists);
-            directory_structure.insert("config".to_string(), structure.config.exists);
-            directory_structure.insert("resourcepacks".to_string(), structure.resourcepacks.exists);
-            directory_structure.insert("shaderpacks".to_string(), structure.shaderpacks.exists);
+            let directory_structure: HashMap<String, bool> = inventory::iter::<MinecraftAddonDescriptor>()
+                .map(|desc| (desc.relative_path.to_string(), self.addons_by_descriptor.contains_key(desc)))
+                .collect();
 
-            structure_cache.update(jar_hashes, directory_structure);
+            structure_cache.update(addon_hashes, directory_structure);
 
-            // Save structure cache to disk
-            let cache_dir = CONFIG_MANAGER.cache_dir();
-            if let Err(e) = structure_cache.save(&cache_dir) {
+            if let Err(e) = structure_cache.save(&CONFIG_MANAGER.cache_dir()) {
                 debug!("Failed to save structure cache: {}", e);
             }
         }
 
-        // Save cache if it exists (unless cache is disabled for this run)
-        if !ignore_cache
-            && let Some(ref cache_provider) = self.cache
-            && let Err(e) = cache_provider.save().await
-        {
-            debug!("Failed to save cache: {}", e);
-        }
-
-        // Log final cache statistics if enabled (only for GlobalJarCache)
-        if let Some(ref cache_provider) = self.cache {
-            // For now, we can only get stats from GlobalJarCache
-            // In the future, we might add a stats method to CacheProvider trait
-            if let Some(jar_cache) =
-                (cache_provider as &dyn std::any::Any).downcast_ref::<GlobalJarCache>()
-            {
-                let stats = &jar_cache.stats;
-                info!(
-                    final_cache_hits = stats.hits,
-                    final_cache_misses = stats.misses,
-                    final_hit_rate = if stats.hits + stats.misses > 0 {
-                        (stats.hits as f64 / (stats.hits + stats.misses) as f64) * 100.0
-                    } else {
-                        0.0
-                    },
-                    total_mods_found = structure.mods.mods.len(),
-                    "Final scan statistics"
-                );
+        // Save addon cache
+        if let Some(cache) = &self.cache {
+            if let Err(e) = cache.save().await {
+                debug!("Failed to save addon cache: {}", e);
+            } else {
+                debug!("Successfully saved addon cache");
             }
         }
 
-        self.report_progress(ProgressUpdate::new(ProgressStage::Completed, 100, 100));
+        Ok(())
+    }
 
-        self.structure = Some(structure);
-        Ok(self.structure.as_ref().unwrap())
+    /// Get addons by their addon type using the MinecraftAddon trait
+    pub fn get_addons_by_addon_type<T: mc_link_core::traits::MinecraftAddon>(&self) -> Vec<T::Info> 
+    where
+        T::Info: Clone,
+    {
+        for (descriptor, addons) in &self.addons_by_descriptor {
+            // Check if this descriptor is for the requested addon type by testing with a dummy addon
+            if let Some(first_addon) = addons.first() {
+                if T::supports_info_type(first_addon as &dyn AddonInfo) {
+                    return addons
+                        .iter()
+                        .filter_map(|addon| addon.downcast_ref::<T::Info>().cloned())
+                        .collect();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Extract mod infos from addons for compatibility checking
+    fn get_mod_infos(&self) -> Vec<ModInfo> {
+        self.get_addons_by_addon_type::<mc_link_core::traits::Mods>()
     }
 
     /// Compares this manager's instance with another and returns a sync plan.
-    ///
+
     /// The returned plan contains actions needed to make the `other` manager's
     /// instance match this manager's instance.
     ///
@@ -358,36 +643,22 @@ where
         other: &mut MinecraftManager<'b>,
         compat_config: &CompatConfig,
     ) -> Result<SyncPlan> {
-        // Ensure both managers have scanned their structures
-        let self_structure = match self.structure {
-            Some(ref s) => s,
-            None => {
-                self.scan().await?;
-                self.structure.as_ref().unwrap()
-            }
-        };
+        // Ensure both managers have scanned
+        if !self.is_scanned {
+            self.scan().await?;
+        }
+        if !other.is_scanned {
+            other.scan().await?;
+        }
 
-        let other_structure = match other.structure {
-            Some(ref s) => s,
-            None => {
-                other.scan().await?;
-                other.structure.as_ref().unwrap()
-            }
-        };
+        // Extract mod infos for compatibility check
+        let self_mods = self.get_mod_infos();
+        let other_mods = other.get_mod_infos();
 
-        // Perform compatibility check
-        use tracing::info;
-        info!(
-            "Starting compatibility check: {} source mods vs {} target mods",
-            self_structure.mods.mods.len(),
-            other_structure.mods.mods.len()
-        );
+        info!("Starting compatibility check: {} source mods vs {} target mods", 
+              self_mods.len(), other_mods.len());
 
-        let compat_result = check_compatibility(
-            &self_structure.mods.mods,
-            &other_structure.mods.mods,
-            compat_config,
-        )?;
+        let compat_result = check_compatibility(&self_mods, &other_mods, compat_config)?;
 
         // Log detailed compatibility results
         info!(
@@ -439,16 +710,13 @@ where
 
         // Handle version mismatches
         for version_mismatch in &compat_result.version_mismatches {
-            // Find the source mod for the update
-            if let Some(source_mod) = self_structure
-                .mods
-                .mods
+            // Find the source and target mods for the update
+            if let Some(source_mod) = self_mods
                 .iter()
                 .find(|m| m.display_name().unwrap_or("unknown") == version_mismatch.mod_name)
-                && let Some(target_mod) =
-                    other_structure.mods.mods.iter().find(|m| {
-                        m.display_name().unwrap_or("unknown") == version_mismatch.mod_name
-                    })
+                && let Some(target_mod) = other_mods.iter().find(|m| {
+                    m.display_name().unwrap_or("unknown") == version_mismatch.mod_name
+                })
             {
                 plan.add_action(SyncAction::UpdateMod {
                     mod_id: version_mismatch.mod_id.clone(),
@@ -620,15 +888,17 @@ where
             }
         }
 
-        // Invalidate cached structure to force rescan
-        self.structure = None;
+        // Mark as unscanned to force rescan
+        self.is_scanned = false;
 
         Ok(())
     }
 
-    /// Returns a reference to the cached structure, if available.
-    pub fn structure(&self) -> Option<&MinecraftStructure> {
-        self.structure.as_ref()
+    /// Returns the count of addons by type
+    pub fn addon_counts(&self) -> HashMap<String, usize> {
+        self.addons_by_descriptor.iter()
+            .map(|(descriptor, addons)| (descriptor.type_name.to_string(), addons.len()))
+            .collect()
     }
 
     /// Returns cache statistics if cache is available (GlobalJarCache only).
@@ -647,15 +917,16 @@ where
     }
 
     /// Forces a fresh scan, ignoring any cached structure.
-    pub async fn refresh(&mut self) -> Result<&MinecraftStructure> {
-        self.structure = None;
+    pub async fn refresh(&mut self) -> Result<()> {
+        self.is_scanned = false;
+        self.addons_by_descriptor.clear();
         self.scan().await
     }
 
-    async fn check_directory_exists(&self, path: &std::path::Path) -> Result<bool> {
+    async fn _check_directory_exists(&self, path: &std::path::Path) -> Result<bool> {
         if let Some(file_source) = self.connector.as_file_based() {
-            let files = file_source.list_files(path).await;
-            Ok(files.is_ok())
+            let items = file_source.list_items(path).await;
+            Ok(items.is_ok())
         } else {
             // For non-file-based connectors, assume directories don't exist
             Ok(false)
@@ -666,8 +937,9 @@ where
 impl<'a> std::fmt::Debug for MinecraftManager<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MinecraftManager")
-            .field("structure", &self.structure)
+            .field("addons_by_descriptor", &self.addon_counts())
             .field("parallel_enabled", &self.parallel_enabled)
+            .field("is_scanned", &self.is_scanned)
             .finish_non_exhaustive()
     }
 }

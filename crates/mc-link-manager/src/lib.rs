@@ -9,7 +9,7 @@ pub mod actions;
 pub mod error;
 pub mod manager;
 pub mod prelude;
-pub mod scanning;
+// pub mod scanning; // Deprecated - scanning now handled directly in manager
 pub mod structure;
 
 pub use actions::*;

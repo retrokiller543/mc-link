@@ -5,7 +5,8 @@ use std::any::Any;
 /// This trait is object-safe and provides the core interface for addon metadata.
 /// It serves as the foundation for both static addon types and dynamic plugin addons.
 /// All addon information types must implement this trait to be managed by the system.
-pub trait AddonInfo: Send + Sync + std::fmt::Debug {
+#[typetag::serde]
+pub trait AddonInfo: Send + Sync + std::fmt::Debug + erased_serde::Serialize {
     /// Returns the unique identifier for this addon.
     ///
     /// This should be a stable identifier that uniquely identifies the addon,
@@ -44,4 +45,16 @@ pub trait AddonInfo: Send + Sync + std::fmt::Debug {
     /// Use `downcast_ref::<ConcreteType>()` on the returned `Any` to access
     /// the original type.
     fn as_any(&self) -> &dyn Any;
+    
+    fn get_type_id(&self) -> std::any::TypeId;
+
+    /// Converts a boxed `AddonInfo` trait object into a concrete `Addon` enum.
+    ///
+    /// This method is used to transform a generic addon into its specific enum
+    /// variant (e.g., `Addon::Mod`). The default implementation handles custom
+    /// addons by wrapping them in the `Addon::Custom` variant.
+    ///
+    /// For built-in addon types like `ModInfo`, this method should be overridden
+    /// to return the correct variant, e.g., `Addon::Mod(self)`.
+    fn into_addon(self: Box<Self>) -> crate::Addon;
 }

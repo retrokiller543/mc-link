@@ -1,6 +1,7 @@
 use crate::{ProgressCallback, Result, ServerInfo};
+use crate::traits::minecraft_addon::Item;
 use async_trait::async_trait;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Trait to allow dynamic checking for file-based capabilities.
 pub trait AsFileBasedModSource {
@@ -54,8 +55,8 @@ pub trait FileBasedModSource: ConnectedModSource {
         progress: Option<ProgressCallback>,
     ) -> Result<()>;
 
-    /// List files in a directory
-    async fn list_files(&self, remote_path: &Path) -> Result<Vec<PathBuf>>;
+    /// List items in a directory with metadata
+    async fn list_items(&self, remote_path: &Path) -> Result<Vec<Item>>;
 
     /// Delete a file
     async fn delete_file(&self, remote_path: &Path) -> Result<()>;

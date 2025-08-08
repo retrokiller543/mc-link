@@ -1,3 +1,5 @@
+#![cfg_attr(debug_assertions, feature(const_type_name))]
+
 //! Core abstractions and types for Minecraft server management.
 //!
 //! This crate provides the fundamental building blocks for connecting to and managing
@@ -14,7 +16,9 @@ pub mod progress;
 pub mod server;
 pub mod traits;
 pub mod version;
+mod addon_registry;
 
+use serde::{Deserialize, Serialize};
 pub use cache::{CacheStats, CachedJarInfo, GlobalJarCache, ServerStructureCache};
 pub use traits::CacheProvider;
 pub use error::*;
@@ -22,27 +26,7 @@ pub use metadata::ModInfo;
 pub use progress::*;
 pub use server::*;
 pub use version::Version;
-
-// Define the unified addon enum using our macro
-addon_enum! {
-    /// Unified enum representing different types of Minecraft addons.
-    ///
-    /// This enum can represent any type of addon (mods, resource packs, etc.)
-    /// in a type-safe way, while also supporting custom plugin addons through
-    /// the `Custom` variant.
-    ///
-    /// Note: Clone and other traits are not derived due to the Custom variant
-    /// containing a trait object. Use manual implementations if needed.
-    #[derive(Debug)]
-    pub enum Addon {
-        /// Minecraft mod addon
-        Mod(ModInfo),
-        // Future addon types can be added here:
-        // ResourcePack(ResourcePackInfo),
-        // ShaderPack(ShaderPackInfo),
-        // DataPack(DataPackInfo),
-    }
-}
+pub use addon_registry::*;
 
 pub mod async_trait {
     extern crate async_trait;
@@ -80,6 +64,8 @@ macro_rules! addon_enum {
         }
     ) => {
         $(#[$meta])*
+        #[derive(Serialize, Deserialize)]
+        #[serde(tag = "type", content = "info", rename_all = "snake_case")]
         $vis enum $name {
             $(
                 $(#[$variant_meta])*
@@ -89,6 +75,7 @@ macro_rules! addon_enum {
             Custom(Box<dyn $crate::traits::AddonInfo>),
         }
 
+        #[typetag::serde]
         impl $crate::traits::AddonInfo for $name {
             fn id(&self) -> &str {
                 match self {
@@ -138,6 +125,17 @@ macro_rules! addon_enum {
                     Self::Custom(info) => <dyn $crate::traits::AddonInfo>::as_any(info.as_ref()),
                 }
             }
+            
+            fn get_type_id(&self) -> std::any::TypeId {
+                match self {
+                    $(Self::$variant(info) => <dyn $crate::traits::AddonInfo>::get_type_id(info),)*
+                    Self::Custom(info) => <dyn $crate::traits::AddonInfo>::get_type_id(info.as_ref()),
+                }
+            }
+
+            fn into_addon(self: Box<Self>) -> $name {
+                *self
+            }
         }
 
         // Generate From implementations for easy conversion
@@ -151,7 +149,7 @@ macro_rules! addon_enum {
 
         impl From<Box<dyn $crate::traits::AddonInfo>> for $name {
             fn from(info: Box<dyn $crate::traits::AddonInfo>) -> Self {
-                Self::Custom(info)
+                Self::from_dynamic(info)
             }
         }
 
@@ -177,14 +175,34 @@ macro_rules! addon_enum {
             }
 
             /// Creates an addon from a dynamic addon info.
-            /// Since we can't safely downcast and move out of a trait object,
-            /// this always creates a Custom variant. To create specific variants,
-            /// use the From implementations directly.
+            /// This method now delegates to the `into_addon` method of the trait,
+            /// allowing concrete types to specify how they should be converted.
             pub fn from_dynamic(info: Box<dyn $crate::traits::AddonInfo>) -> Self {
-                Self::Custom(info)
+                info.into_addon()
             }
         }
     };
+}
+
+// Define the unified addon enum using our macro
+addon_enum! {
+    /// Unified enum representing different types of Minecraft addons.
+    ///
+    /// This enum can represent any type of addon (mods, resource packs, etc.)
+    /// in a type-safe way, while also supporting custom plugin addons through
+    /// the `Custom` variant.
+    ///
+    /// Note: Clone and other traits are not derived due to the Custom variant
+    /// containing a trait object. Use manual implementations if needed.
+    #[derive(Debug)]
+    pub enum Addon {
+        /// Minecraft mod addon
+        Mod(ModInfo),
+        // Future addon types can be added here:
+        // ResourcePack(ResourcePackInfo),
+        // ShaderPack(ShaderPackInfo),
+        // DataPack(DataPackInfo),
+    }
 }
 
 /// A helper macro for the `connector!` macro to implement trait checks.

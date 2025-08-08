@@ -145,6 +145,7 @@ impl LoaderMetadata {
     }
 }
 
+#[typetag::serde]
 impl AddonInfo for ModInfo {
     fn id(&self) -> &str {
         self.mod_id().unwrap_or("unknown")
@@ -180,4 +181,13 @@ impl AddonInfo for ModInfo {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    
+    fn get_type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Self>()
+    }
+
+    fn into_addon(self: Box<Self>) -> crate::Addon {
+        crate::Addon::Mod(*self)
+    }
 }
+

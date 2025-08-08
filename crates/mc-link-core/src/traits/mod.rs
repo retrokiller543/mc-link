@@ -9,7 +9,7 @@ pub use addon_info::AddonInfo;
 pub use cache_provider::CacheProvider;
 pub use connection_state::{Connected, ConnectionState, Disconnected};
 pub use extract_jar::ExtractJar;
-pub use minecraft_addon::{MinecraftAddon, Mods};
+pub use minecraft_addon::*;
 pub use mod_source::*;
 use std::path::{Path, PathBuf};
 

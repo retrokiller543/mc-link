@@ -15,6 +15,7 @@ use suppaftp::list::File;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use tracing::debug;
+use mc_link_core::traits::minecraft_addon::Item;
 
 /// FTP connector for managing Minecraft servers over FTP protocol.
 pub struct FtpConnector<S: ConnectionState = Disconnected> {
@@ -266,7 +267,7 @@ impl FileBasedModSource for FtpConnector<Connected> {
         Ok(())
     }
 
-    async fn list_files(&self, remote_path: &Path) -> Result<Vec<PathBuf>> {
+    async fn list_items(&self, remote_path: &Path) -> Result<Vec<Item>> {
         let mut ftp_guard = self.get_ftp_stream().await?;
         let stream = ftp_guard.as_mut().unwrap(); // Safe because get_ftp_stream checks
 
@@ -274,27 +275,34 @@ impl FileBasedModSource for FtpConnector<Connected> {
             .list(Some(&remote_path.to_slash_lossy()))
             .await
             .map_err(|e| CoreError::NetworkError {
-                message: format!("Failed to list files: {e}"),
+                message: format!("Failed to list directory: {e}"),
             })?;
 
-        let files: Vec<PathBuf> = entries
+        let items: Vec<Item> = entries
             .iter()
             .filter_map(|entry| {
                 if let Ok(file) = File::try_from(entry.as_str()) {
-                    if !file.is_directory() {
-                        debug!("Listing file: {}", file.name());
-                        // Return the full path relative to base_path, including the directory being listed
-                        Some(remote_path.join(file.name()))
-                    } else {
-                        None
-                    }
+                    let item_path = remote_path.join(file.name());
+                    let is_directory = file.is_directory();
+                    let is_file = !is_directory;
+                    
+                    // FTP doesn't provide hidden file info directly, so we check if filename starts with '.'
+                    let hidden = file.name().starts_with('.');
+                    
+                    debug!(
+                        "Listed FTP item: {} (dir: {}, file: {}, hidden: {})", 
+                        item_path.display(), is_directory, is_file, hidden
+                    );
+                    
+                    Some(Item::new(item_path, hidden, is_directory, is_file))
                 } else {
+                    debug!("Failed to parse FTP entry: {}", entry);
                     None
                 }
             })
             .collect();
 
-        Ok(files)
+        Ok(items)
     }
 
     async fn delete_file(&self, remote_path: &Path) -> Result<()> {

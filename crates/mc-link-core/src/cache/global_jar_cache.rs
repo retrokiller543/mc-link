@@ -9,6 +9,7 @@ use crate::{Addon, CoreError, ModInfo, Result};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use tracing::trace;
 
 /// Global JAR cache for storing mod metadata indexed by content hash.
 ///
@@ -564,10 +565,9 @@ impl CacheProvider for GlobalJarCache {
         if let Some(hash) = cache_key {
             // Check if expired
             if let Some(entry) = self.index.entries.get(&hash) {
-                let ttl_seconds = 24_u32 as u64 * 3600; // 24 hour TTL
+                let ttl_seconds = 24_u32 as u64 * 3600;
                 let age = current_timestamp().saturating_sub(entry.cached_at);
                 if age <= ttl_seconds {
-                    // Load from disk
                     if let Ok(cached_info) = self.load_cache_entry(&hash) {
                         return Some(Addon::from(cached_info.mod_info));
                     }
@@ -578,8 +578,9 @@ impl CacheProvider for GlobalJarCache {
     }
 
     async fn put(&mut self, key: &str, item: &Addon) -> Result<()> {
-        match item {
+        match item { // TODO: Do we need to handle it like this? Addons should be Serializable meaning we can serialize them directly and use things like display name to generate the key
             Addon::Mod(mod_info) => {
+                trace!("Adding mod to cache: {:?}", mod_info.display_name());
                 if let Some(file_path) = mod_info.file_path() {
                     let size = std::fs::metadata(file_path)
                         .map(|m| m.len())
@@ -592,11 +593,13 @@ impl CacheProvider for GlobalJarCache {
                     )?;
                 }
             }
-            Addon::Custom(_) => {
+            Addon::Custom(info) => {
+                trace!("Adding custom addon to cache: {:?}", info.display_name());
                 // For custom addon types, we don't have specific handling yet
                 // In the future, we might serialize the trait object or handle it differently
             }
         }
+        
         Ok(())
     }
 

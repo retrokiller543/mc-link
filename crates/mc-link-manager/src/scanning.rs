@@ -1,3 +1,5 @@
+// TODO: is this needed anymore? scanning should be handled by the manager already
+
 use crate::{ManagerError, MinecraftStructure, Result};
 use futures::future::join_all;
 use mc_link_compat::extract_jar_info;
@@ -38,7 +40,7 @@ where
 
         // Check if mods directory exists
         let mod_files = if let Some(file_source) = self.connector.as_file_based() {
-            file_source.list_files(mods_path).await?
+            file_source.list_items(mods_path).await?
         } else {
             return Err(ManagerError::UpdateFailed {
                 action: "List mod files".to_string(),
@@ -55,7 +57,7 @@ where
         let jar_files: Vec<_> = mod_files
             .into_iter()
             .filter(|path| {
-                path.extension()
+                path.path().extension()
                     .and_then(|ext| ext.to_str())
                     .map(|ext| ext.eq_ignore_ascii_case("jar"))
                     .unwrap_or(false)

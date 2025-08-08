@@ -5,6 +5,7 @@ use mc_link_core::prelude::{
     SourceInfo,
 };
 use mc_link_core::traits::mod_source::ApiBasedModSource;
+use mc_link_core::traits::minecraft_addon::Item;
 use mc_link_core::{CoreError, ModInfo, ProgressCallback, Result, ServerInfo, ServerStatus};
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -318,14 +319,14 @@ impl FileBasedModSource for LocalConnector<Connected> {
         Ok(())
     }
 
-    async fn list_files(&self, remote_path: &Path) -> Result<Vec<PathBuf>> {
+    async fn list_items(&self, remote_path: &Path) -> Result<Vec<Item>> {
         let full_path = self.server_path.join(remote_path);
 
         if !full_path.exists() {
             return Ok(Vec::new());
         }
 
-        let mut files = Vec::new();
+        let mut items = Vec::new();
         let mut entries =
             fs::read_dir(&full_path)
                 .await
@@ -345,11 +346,27 @@ impl FileBasedModSource for LocalConnector<Connected> {
         {
             let path = entry.path();
             if let Ok(relative_path) = path.strip_prefix(&self.server_path) {
-                files.push(relative_path.to_path_buf());
+                let metadata = entry.metadata().await.map_err(|e| {
+                    CoreError::FileOperationFailed {
+                        operation: "read file metadata".to_string(),
+                        reason: e.to_string(),
+                    }
+                })?;
+
+                let is_directory = metadata.is_dir();
+                let is_file = metadata.is_file();
+                
+                // Check if file is hidden (starts with '.' on Unix-like systems)
+                let hidden = entry.file_name()
+                    .to_str()
+                    .map(|name| name.starts_with('.'))
+                    .unwrap_or(false);
+
+                items.push(Item::new(relative_path.to_path_buf(), hidden, is_directory, is_file));
             }
         }
 
-        Ok(files)
+        Ok(items)
     }
 
     async fn delete_file(&self, remote_path: &Path) -> Result<()> {

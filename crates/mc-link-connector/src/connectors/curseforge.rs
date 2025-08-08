@@ -44,21 +44,21 @@ impl ApiBasedModSource for CurseForgeConnector<Connected> {
         todo!()
     }
 
-    async fn get_mod(&self, mod_id: &str) -> Result<()> {
+    async fn get_mod(&self, _mod_id: &str) -> Result<()> {
         todo!()
     }
 
-    async fn get_mod_version(&self, mod_id: &str, version_id: &str) -> Result<()> {
+    async fn get_mod_version(&self, _mod_id: &str, _version_id: &str) -> Result<()> {
         todo!()
     }
 
     async fn download_mod_file(
         &self,
-        mod_id: &str,
-        version_id: &str,
-        file_name: &str,
-        local_path: &Path,
-        progress: Option<ProgressCallback>,
+        _mod_id: &str,
+        _version_id: &str,
+        _file_name: &str,
+        _local_path: &Path,
+        _progress: Option<ProgressCallback>,
     ) -> Result<()> {
         todo!()
     }

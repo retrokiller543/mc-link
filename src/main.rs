@@ -1,3 +1,5 @@
+#![feature(const_type_name)]
+
 mod cli;
 mod progress;
 mod tui;
@@ -12,6 +14,7 @@ use crossterm::{
 use futures_util::TryFutureExt;
 use mc_link_config::{CONFIG_MANAGER, ConfigManager};
 use ratatui::{Terminal, backend::CrosstermBackend};
+use tokio_util_watchdog::Watchdog;
 use std::io;
 use tracing::info;
 use tui::App;
@@ -27,6 +30,8 @@ struct CacheOverrides {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Parse CLI arguments
     let cli = Cli::parse();
+    let _watchdog = Watchdog::builder().thread_name("mc-link-watchdog").build();
+
 
     // Initialize the configuration manager
     let config_manager = &CONFIG_MANAGER;
@@ -203,14 +208,14 @@ async fn handle_cli_command(
                     progress_task.abort();
 
                     match scan_result {
-                        Ok(structure) => {
+                        Ok(()) => {
                             println!("✓ Scan complete!");
-                            let mod_count = structure.mods.mods.len();
-                            println!("Found {mod_count} mods on server.");
+                            let mod_infos = manager.get_addons_by_addon_type::<mc_link_core::traits::Mods>();
+                            println!("Found {} mods on server.", mod_infos.len());
 
                             if target.detailed {
                                 println!("\nMod details:");
-                                for (i, mod_info) in structure.mods.mods.iter().enumerate() {
+                                for (i, mod_info) in mod_infos.iter().enumerate() {
                                     let version = mod_info
                                         .version()
                                         .map(|v| v.as_string())
